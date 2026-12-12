@@ -231,14 +231,16 @@ export const storageService = {
 };
 
 /**
- * RBAC Permission Checker
- * Admins: Full access including Live Chat History deletion, Audit Log clearing, & admin management
- * Editors: Team/user provisioning (non-admins), live chat, campaigns, multi-API, phone filter, contacts, WordPress, cloud storage, audit logs
- * Moderators: Bulk campaigns, phone filtering (Live Chat hidden & blocked)
- * Viewers: Read-only dashboard/overview (Live Chat hidden & blocked)
+ * RBAC Permission Checker (5-Role Matrix)
+ * Super Admin: Full access across Website Settings, Team Creation (incl. Admin), Integrations, Operations, Live Chat, Chat History, Fullscreen Chat
+ * Admin: Limited Website Settings (no root creds / audit wipes), Create Editor/Moderator/Member, Rules for Integrations, Control for Operations, Live Chat, Chat History, Fullscreen Chat
+ * Editor: Assigned Platforms/Operations, Live Chat, Conditional Chat History (Permission), Fullscreen Chat
+ * Moderator: Campaign, Contact Management, Filtering, Broadcast, Live Chat, Chat History, Fullscreen Chat
+ * Member: Live Chat & Fullscreen Chat ONLY
  */
 export type AppAction =
   | 'manage_users'
+  | 'create_admin'
   | 'manage_webhooks'
   | 'manage_bot_gateway'
   | 'manage_wordpress_config'
@@ -246,6 +248,7 @@ export type AppAction =
   | 'edit_contacts'
   | 'delete_contacts'
   | 'send_live_chat'
+  | 'view_chat_history'
   | 'delete_chat_history'
   | 'delete_audit_logs'
   | 'assign_conversations'
@@ -254,33 +257,46 @@ export type AppAction =
   | 'upload_cloud_files'
   | 'view_analytics';
 
-export function canPerform(role: UserRole, action: AppAction): boolean {
-  if (role === 'admin') return true;
+export function canPerform(
+  roleOrUser: UserRole | { role: UserRole; permissions?: { chatHistory?: boolean } },
+  action: AppAction
+): boolean {
+  const rawRole = typeof roleOrUser === 'string' ? roleOrUser : roleOrUser.role;
+  const role = rawRole === ('viewer' as any) ? 'member' : rawRole;
+  const perms = typeof roleOrUser === 'object' ? roleOrUser.permissions : undefined;
 
-  if (role === 'moderator') {
-    return ['create_campaign', 'run_phone_filter'].includes(action);
+  if (role === 'super_admin') return true;
+
+  if (role === 'admin') {
+    return action !== 'create_admin' && action !== 'delete_audit_logs';
   }
 
   if (role === 'editor') {
+    if (action === 'view_chat_history') return Boolean(perms?.chatHistory);
     return [
-      'manage_users',
       'manage_webhooks',
       'manage_bot_gateway',
-      'manage_wordpress_config',
       'create_campaign',
       'edit_contacts',
-      'delete_contacts',
       'send_live_chat',
-      'assign_conversations',
       'run_phone_filter',
       'export_data',
-      'upload_cloud_files',
-      'view_analytics',
     ].includes(action);
   }
 
-  if (role === 'viewer') {
-    return false;
+  if (role === 'moderator') {
+    return [
+      'create_campaign',
+      'edit_contacts',
+      'send_live_chat',
+      'view_chat_history',
+      'run_phone_filter',
+      'export_data',
+    ].includes(action);
+  }
+
+  if (role === 'member') {
+    return action === 'send_live_chat';
   }
 
   return false;

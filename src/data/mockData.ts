@@ -23,7 +23,7 @@ export const initialUsers: UserAccount[] = [
     username: 'Admin4141',
     name: 'Admin4141',
     email: 'hidden25soul@gmail.com',
-    role: 'admin',
+    role: 'super_admin',
     status: 'approved',
     googleLinked: true,
     avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80',

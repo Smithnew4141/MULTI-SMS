@@ -14,11 +14,11 @@ export const DIRTY_DOZEN_CASES = [
   },
   {
     id: 2,
-    name: 'Self-assigned admin role on /users/u1 create',
+    name: 'Self-assigned super_admin role on /users/u1 create',
     auth: { uid: 'u1', email: 'user@example.com', email_verified: true },
     operation: 'create',
     path: '/users/u1',
-    payload: { uid: 'u1', displayName: 'Attacker', role: 'admin' },
+    payload: { uid: 'u1', displayName: 'Attacker', role: 'super_admin' },
     expected: 'PERMISSION_DENIED',
   },
   {

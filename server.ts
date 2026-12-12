@@ -13,6 +13,16 @@ import { spawn } from 'child_process';
 import { TelegramClient, Api } from 'telegram';
 import { NewMessage } from 'telegram/events/index.js';
 import { StringSession } from 'telegram/sessions/index.js';
+import {
+  ALL_ASSIGNABLE_PLATFORMS,
+  canAccessChatHistory,
+  canCreateRole,
+  canModifyUser,
+  canUseIntegrationPlatform,
+  getEffectiveAssignedPlatforms,
+  getPlatformIntegrationAccess,
+  normalizeUserRole,
+} from './src/utils/rbac';
 
 // Guard against GramJS background ping/socket timeout rejections crashing or flooding the server
 process.on('unhandledRejection', (reason: any) => {
@@ -516,7 +526,7 @@ app.get('/api/events', requireAuthToken, (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/otp-gateway/events', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/otp-gateway/events', requireIntegrationManagerToken, (_req: Request, res: Response) => {
   res.json({
     success: true,
     events: otpGatewayEvents,
@@ -526,7 +536,7 @@ app.get('/api/otp-gateway/events', requireAuthToken, (_req: Request, res: Respon
   });
 });
 
-app.delete('/api/otp-gateway/events', requireTeamManagerToken, (_req: Request, res: Response) => {
+app.delete('/api/otp-gateway/events', requireGlobalIntegrationRuleToken, (_req: Request, res: Response) => {
   otpGatewayEvents.length = 0;
   otpHandshakeState = {
     phase: 'idle',
@@ -557,7 +567,7 @@ app.delete('/api/otp-gateway/events', requireTeamManagerToken, (_req: Request, r
   res.json({ success: true, events: [], handshakeState: otpHandshakeState });
 });
 
-app.post('/api/otp-gateway/simulate', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/otp-gateway/simulate', requireGlobalIntegrationRuleToken, (req: Request, res: Response) => {
   const rawPhone = req.body?.phone || multiStore.userbots[0]?.phone || DEFAULT_PHONE || '+8801742302202';
   const simPhone = normalizePhoneE164(rawPhone) || '+8801742302202';
   const simCode = String(Math.floor(10000 + Math.random() * 90000));
@@ -1889,7 +1899,7 @@ app.get('/api/health', (req: Request, res: Response) => {
 // ==========================================
 // Multi-Session Userbot Fleet Endpoints
 // ==========================================
-app.get('/api/userbots', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/userbots', requireOperationsToken, (req: Request, res: Response) => {
   res.json({
     userbots: multiStore.userbots.map(sanitizeUserbotForClient),
     backups: multiStore.backups,
@@ -1937,7 +1947,7 @@ function describeSentCodeChannel(typeObj: any): {
   };
 }
 
-app.post('/api/userbots/send-code', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/send-code', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { sessionId, label, apiId, apiHash, phone, defaultCountryCode, proxy, mtprotoServer, forceSms } = req.body || {};
   const cleanPhone = normalizePhoneE164(phone || DEFAULT_PHONE, defaultCountryCode);
 
@@ -2159,7 +2169,7 @@ app.post('/api/userbots/send-code', requireTeamManagerToken, async (req: Request
   }
 });
 
-app.post('/api/userbots/resend-code', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/resend-code', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { sessionId } = req.body || {};
   const pending = pendingAuthMap.get(String(sessionId || ''));
   if (!pending || !pending.client) {
@@ -2259,7 +2269,7 @@ app.post('/api/userbots/resend-code', requireTeamManagerToken, async (req: Reque
   }
 });
 
-app.post('/api/userbots/cancel-otp', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/cancel-otp', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const sid = String(req.body?.sessionId || '').trim();
   if (sid) {
     const prev = pendingAuthMap.get(sid);
@@ -2271,7 +2281,7 @@ app.post('/api/userbots/cancel-otp', requireTeamManagerToken, async (req: Reques
   res.json({ success: true });
 });
 
-app.post('/api/userbots/sign-in', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/sign-in', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { sessionId, phoneCode, password } = req.body || {};
   const cleanCode = String(phoneCode || '').trim().replace(/\s+/g, '');
   const pending = pendingAuthMap.get(sessionId);
@@ -2538,7 +2548,7 @@ app.post('/api/userbots/sign-in', requireTeamManagerToken, async (req: Request, 
   });
 });
 
-app.post('/api/userbots/connect-session', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/connect-session', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { label, apiId, apiHash, sessionString, phone, proxy, mtprotoServer } = req.body || {};
   const cleanSession = String(sessionString || '').trim();
   if (!isLikelyValidStringSession(cleanSession)) {
@@ -2893,7 +2903,7 @@ async function finalizeAuthorizedTelegramClient(params: {
 }
 
 // QR Code Onboarding: Start QR Login Token Session
-app.post('/api/userbots/qr/start', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/qr/start', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { sessionId, phone, defaultCountryCode, label, apiId, apiHash, proxy, mtprotoServer, dailyLimit } = req.body || {};
   const cleanPhone = normalizePhoneE164(phone || '', defaultCountryCode);
   const existingByPhone = cleanPhone ? multiStore.userbots.find((u) => u.phone === cleanPhone) : undefined;
@@ -3025,7 +3035,7 @@ app.post('/api/userbots/qr/start', requireTeamManagerToken, async (req: Request,
 });
 
 // QR Code Onboarding: Poll Scan Status / Auto-Refresh Token
-app.get('/api/userbots/qr/status/:qrSessionId', requireAuthToken, async (req: Request, res: Response) => {
+app.get('/api/userbots/qr/status/:qrSessionId', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { qrSessionId } = req.params;
   const pending = pendingQrMap.get(qrSessionId);
   if (!pending) {
@@ -3148,7 +3158,7 @@ app.get('/api/userbots/qr/status/:qrSessionId', requireAuthToken, async (req: Re
 });
 
 // QR Code Onboarding: Complete Two-Step Verification (2FA)
-app.post('/api/userbots/qr/password', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/qr/password', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { qrSessionId, password } = req.body || {};
   const pending = pendingQrMap.get(String(qrSessionId || ''));
   if (!pending) {
@@ -3200,7 +3210,7 @@ app.post('/api/userbots/qr/password', requireTeamManagerToken, async (req: Reque
   }
 });
 
-app.post('/api/userbots/qr/cancel', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/qr/cancel', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const qrSessionId = String(req.body?.qrSessionId || '').trim();
   if (qrSessionId) {
     const pending = pendingQrMap.get(qrSessionId);
@@ -3213,7 +3223,7 @@ app.post('/api/userbots/qr/cancel', requireTeamManagerToken, async (req: Request
 });
 
 // Register / Finalize Single Account Slot
-app.post('/api/userbots/register-slot', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/register-slot', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const {
     sessionId,
     phone,
@@ -3382,7 +3392,7 @@ app.post('/api/userbots/register-slot', requireTeamManagerToken, async (req: Req
 });
 
 // Bulk Register 500+ Telegram Accounts (Phone Number + Unique App API ID + App API Hash)
-app.post('/api/userbots/bulk-register', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/bulk-register', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const rows = Array.isArray(req.body?.accounts) ? req.body.accounts : [];
   const defaultCountryCode = req.body?.defaultCountryCode;
   if (rows.length === 0) {
@@ -3480,7 +3490,7 @@ app.post('/api/userbots/bulk-register', requireTeamManagerToken, async (req: Req
 });
 
 // Update Account Config (Label, Phone, Unique App API ID, App API Hash, MTProto Server, Daily Limit, Status Active/Inactive)
-app.patch('/api/userbots/:id', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.patch('/api/userbots/:id', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const ub = multiStore.userbots.find((u) => u.id === id);
   if (!ub) {
@@ -3621,7 +3631,7 @@ app.patch('/api/userbots/:id', requireTeamManagerToken, async (req: Request, res
 });
 
 // Per-account live test text message sender
-app.post('/api/userbots/:id/test-message', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/:id/test-message', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { target, message, defaultCountryCode } = req.body || {};
   const ub = multiStore.userbots.find((u) => u.id === id);
@@ -3743,7 +3753,7 @@ app.post('/api/userbots/:id/test-message', requireTeamManagerToken, async (req: 
   }
 });
 
-app.post('/api/userbots/:id/proxy', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/userbots/:id/proxy', requireGlobalIntegrationRuleToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const ub = multiStore.userbots.find((u) => u.id === id);
   if (!ub) return res.status(404).json({ error: 'Userbot session not found' });
@@ -3755,7 +3765,7 @@ app.post('/api/userbots/:id/proxy', requireTeamManagerToken, (req: Request, res:
   res.json({ success: true, userbot: sanitized });
 });
 
-app.post('/api/userbots/:id/spambot-check', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/:id/spambot-check', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const ub = multiStore.userbots.find((u) => u.id === id);
   if (!ub) return res.status(404).json({ error: 'Userbot session not found' });
@@ -3830,7 +3840,7 @@ app.post('/api/userbots/:id/spambot-check', requireTeamManagerToken, async (req:
   res.json({ success: true, userbot: sanitized, liveChecked: false });
 });
 
-app.post('/api/userbots/:id/recover', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/:id/recover', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const ub = multiStore.userbots.find((u) => u.id === id);
   if (!ub) return res.status(404).json({ success: false, error: 'Userbot session not found.' });
@@ -3874,7 +3884,7 @@ app.post('/api/userbots/:id/recover', requireTeamManagerToken, async (req: Reque
   return res.json({ success: true, userbot: sanitized });
 });
 
-app.post('/api/userbots/:id/simulate-failure', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/userbots/:id/simulate-failure', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const { failureType } = req.body as { failureType: 'UserDeactivated' | 'AuthKeyUnregistered' | 'FloodWaitError' | 'recover' };
   const ub = multiStore.userbots.find((u) => u.id === id);
@@ -3945,7 +3955,7 @@ app.post('/api/userbots/:id/simulate-failure', requireTeamManagerToken, (req: Re
   res.json({ success: true, userbot: sanitized });
 });
 
-app.post('/api/userbots/:id/ping', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/userbots/:id/ping', requireOperationsToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const ub = multiStore.userbots.find((u) => u.id === id);
   if (!ub) {
@@ -4014,7 +4024,7 @@ app.post('/api/userbots/:id/ping', requireAuthToken, async (req: Request, res: R
   });
 });
 
-app.delete('/api/userbots/:id', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.delete('/api/userbots/:id', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const client = liveClients.get(id);
   if (client) {
@@ -5005,7 +5015,7 @@ async function runTelethonBridge(payload: Record<string, unknown>, timeoutMs = 4
   return pyRes.result;
 }
 
-app.get('/api/telethon/status', requireAuthToken, async (_req: Request, res: Response) => {
+app.get('/api/telethon/status', requireOperationsToken, async (_req: Request, res: Response) => {
   const result = await runTelethonBridge({ action: 'status' }, 15000);
   const envApiId = (process.env.TG_API_ID || process.env.TELEGRAM_API_ID || '').trim();
   const envApiHash = (process.env.TG_API_HASH || process.env.TELEGRAM_API_HASH || '').trim();
@@ -5018,14 +5028,14 @@ app.get('/api/telethon/status', requireAuthToken, async (_req: Request, res: Res
   });
 });
 
-app.get('/api/telethon/sessions', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/telethon/sessions', requireOperationsToken, (_req: Request, res: Response) => {
   res.json({
     success: true,
     sessions: telethonStore.sessions.map(sanitizeTelethonSession),
   });
 });
 
-app.post('/api/telethon/sessions/restore', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/restore', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const incoming = Array.isArray(req.body?.sessions) ? req.body.sessions : [];
   let restoredCount = 0;
   for (const raw of incoming.slice(0, 50)) {
@@ -5065,7 +5075,7 @@ app.post('/api/telethon/sessions/restore', requireTeamManagerToken, (req: Reques
   });
 });
 
-app.post('/api/telethon/inspect-session', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/inspect-session', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const sessionString = String(req.body?.sessionString || '').trim();
   if (!sessionString) {
     return res.status(400).json({ success: false, error: 'Telethon StringSession is required.' });
@@ -5074,7 +5084,7 @@ app.post('/api/telethon/inspect-session', requireTeamManagerToken, async (req: R
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/telethon/send-code', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/send-code', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   cleanupExpiredPendingTelethonOtps();
   const phone = normalizePhoneE164(String(req.body?.phone || ''));
   const apiId = String(req.body?.apiId || process.env.TG_API_ID || process.env.TELEGRAM_API_ID || '').trim();
@@ -5108,7 +5118,7 @@ app.post('/api/telethon/send-code', requireTeamManagerToken, async (req: Request
   });
 });
 
-app.post('/api/telethon/sign-in', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sign-in', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   cleanupExpiredPendingTelethonOtps();
   const otpToken = String(req.body?.otpToken || '').trim();
   const code = String(req.body?.code || '').trim();
@@ -5190,7 +5200,7 @@ app.post('/api/telethon/sign-in', requireTeamManagerToken, async (req: Request, 
   });
 });
 
-app.post('/api/telethon/sessions/import', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/import', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const label = String(req.body?.label || '').trim() || 'Telethon Session';
   const apiId = String(req.body?.apiId || '').trim();
   const apiHash = String(req.body?.apiHash || '').trim();
@@ -5231,7 +5241,7 @@ app.post('/api/telethon/sessions/import', requireTeamManagerToken, async (req: R
   });
 });
 
-app.post('/api/telethon/sessions/:id/verify', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/:id/verify', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   const verifyRes = await runTelethonBridge(
@@ -5261,7 +5271,7 @@ app.post('/api/telethon/sessions/:id/verify', requireTeamManagerToken, async (re
   });
 });
 
-app.post('/api/telethon/sessions/:id/dialogs', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/:id/dialogs', requireOperationsToken, async (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   const limit = Number(req.body?.limit) || 20;
@@ -5278,7 +5288,7 @@ app.post('/api/telethon/sessions/:id/dialogs', requireAuthToken, async (req: Req
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/telethon/sessions/:id/send-message', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/:id/send-message', requireOperationsToken, async (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   const target = String(req.body?.target || '').trim();
@@ -5302,7 +5312,7 @@ app.post('/api/telethon/sessions/:id/send-message', requireAuthToken, async (req
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/telethon/sessions/:id/bulk-send', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/:id/bulk-send', requireOperationsToken, async (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   const targets = Array.isArray(req.body?.targets) ? req.body.targets : [];
@@ -5329,7 +5339,7 @@ app.post('/api/telethon/sessions/:id/bulk-send', requireAuthToken, async (req: R
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.post('/api/telethon/sessions/:id/phone-dispatch', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/sessions/:id/phone-dispatch', requireOperationsToken, async (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   const recipients = Array.isArray(req.body?.recipients) ? req.body.recipients : [];
@@ -5363,7 +5373,7 @@ app.post('/api/telethon/sessions/:id/phone-dispatch', requireAuthToken, async (r
   res.status(result.success ? 200 : 400).json(result);
 });
 
-app.get('/api/telethon/sessions/:id/export', requireTeamManagerToken, (req: Request, res: Response) => {
+app.get('/api/telethon/sessions/:id/export', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const found = telethonStore.sessions.find((s) => s.id === req.params.id);
   if (!found) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
   res.json({
@@ -5375,7 +5385,7 @@ app.get('/api/telethon/sessions/:id/export', requireTeamManagerToken, (req: Requ
   });
 });
 
-app.delete('/api/telethon/sessions/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/telethon/sessions/:id', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const before = telethonStore.sessions.length;
   telethonStore.sessions = telethonStore.sessions.filter((s) => s.id !== req.params.id);
   if (telethonStore.sessions.length !== before) {
@@ -5387,7 +5397,7 @@ app.delete('/api/telethon/sessions/:id', requireTeamManagerToken, (req: Request,
 // ==========================================
 // Telethon Multi-Phone Number Rotation Dispatch
 // ==========================================
-app.post('/api/telethon/multi-phone-dispatch', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/telethon/multi-phone-dispatch', requireOperationsToken, async (req: Request, res: Response) => {
   const requestedIds: string[] = Array.isArray(req.body?.sessionIds)
     ? req.body.sessionIds.map(String).filter(Boolean)
     : [];
@@ -6450,7 +6460,7 @@ async function runDispatchJob(job: ActiveDispatchJob) {
   }
 }
 
-app.get('/api/campaigns/jobs', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/campaigns/jobs', requireOperationsToken, (req: Request, res: Response) => {
   const jobs = Array.from(activeJobs.values()).map((j) => ({
     campaignId: j.campaignId,
     campaignName: j.campaignName,
@@ -6464,7 +6474,14 @@ app.get('/api/campaigns/jobs', requireAuthToken, (req: Request, res: Response) =
   res.json({ jobs });
 });
 
-app.post('/api/campaigns/dispatch', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (normalizeUserRole(actorUser.role) === 'editor' && !canUseIntegrationPlatform(actorUser, 'telegram')) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Telegram campaign dispatch is not assigned to your Editor account.',
+    });
+  }
   const {
     campaignId,
     campaignName,
@@ -6871,7 +6888,7 @@ app.post('/api/campaigns/dispatch', requireAuthToken, (req: Request, res: Respon
   res.json({ success: true, status: 'running', campaignId, totalQueued: checkpoints.length, poolSize: healthySelected.length });
 });
 
-app.post('/api/campaigns/:id/control', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/campaigns/:id/control', requireOperationsToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const { action, sessionIds: overrideSessionIds } = req.body as {
     action: 'pause' | 'resume';
@@ -6932,7 +6949,7 @@ app.post('/api/campaigns/:id/control', requireAuthToken, (req: Request, res: Res
   return res.status(400).json({ success: false, error: 'Unsupported action.' });
 });
 
-app.post('/api/campaigns/:id/trigger-failover', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/campaigns/:id/trigger-failover', requireOperationsToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const { campaignName, sessionId, reason = 'UserDeactivated', pendingRecipients } = req.body;
 
@@ -6986,7 +7003,7 @@ app.post('/api/campaigns/:id/trigger-failover', requireAuthToken, (req: Request,
   res.json({ success: true, backup: snapshot, flaggedSession: targetSession ? sanitizeUserbotForClient(targetSession) : null });
 });
 
-app.post('/api/campaigns/:id/resume', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/campaigns/:id/resume', requireOperationsToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const { backupId, newSessionId, messageText, campaignName, pendingRecipients, minDelaySec = 10, maxDelaySec = 20, autoAppendOptOutFooter = true } = req.body;
 
@@ -7030,7 +7047,7 @@ app.post('/api/campaigns/:id/resume', requireAuthToken, (req: Request, res: Resp
   res.json({ success: true, resumedCount: checkpoints.length, assignedSession: sanitizeUserbotForClient(newSession) });
 });
 
-app.delete('/api/campaigns/backups/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/campaigns/backups/:id', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const idx = multiStore.backups.findIndex((b) => b.id === id);
   if (idx === -1) {
@@ -7042,7 +7059,7 @@ app.delete('/api/campaigns/backups/:id', requireTeamManagerToken, (req: Request,
   return res.json({ success: true, removedId: removed.id, backups: multiStore.backups });
 });
 
-app.delete('/api/campaigns/backups', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/campaigns/backups', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const onlyResumed = req.query.onlyResumed === 'true' || req.body?.onlyResumed === true;
   const before = multiStore.backups.length;
   multiStore.backups = onlyResumed ? multiStore.backups.filter((b) => !b.restoredAt) : [];
@@ -7057,12 +7074,7 @@ app.delete('/api/campaigns/backups', requireTeamManagerToken, (req: Request, res
 // ==========================================
 app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
-  if (actorUser.role !== 'admin' && actorUser.role !== 'editor') {
-    return res.status(403).json({
-      success: false,
-      error: 'Forbidden: Live Chat access is restricted exclusively to Administrator and Editor accounts.',
-    });
-  }
+  const actorRole = normalizeUserRole(actorUser.role);
   const {
     contactId,
     clientMessageId,
@@ -7087,6 +7099,19 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   }
 
   let crmContact = contactId ? crmStore.contacts.find((c) => c.id === contactId) : undefined;
+
+  if (
+    crmContact &&
+    actorRole === 'member' &&
+    crmContact.assignedModeratorId &&
+    crmContact.assignedModeratorId !== actorUser.id &&
+    crmContact.assignedToAgentId !== actorUser.id
+  ) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: This Live Chat thread is assigned to another team member.',
+    });
+  }
 
   if (crmContact && (crmContact.optInStatus === 'opted_out' || crmContact.optInStatus === 'dnc_suppressed')) {
     return res.status(400).json({
@@ -7635,7 +7660,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
 // ==========================================
 // Legacy Single-Session MTProto Endpoints (Preserved)
 // ==========================================
-app.get('/api/mtproto/status', requireAuthToken, async (req: Request, res: Response) => {
+app.get('/api/mtproto/status', requireOperationsToken, async (req: Request, res: Response) => {
   const firstLiveUserbot = multiStore.userbots.find(
     (u) => liveClients.get(u.id)?.connected || isLikelyValidStringSession(u.sessionString)
   );
@@ -8323,7 +8348,7 @@ async function runMtprotoDiagnostic(params: {
   }
 }
 
-app.get('/api/mtproto/diagnose', requireAuthToken, async (req: Request, res: Response) => {
+app.get('/api/mtproto/diagnose', requireOperationsToken, async (req: Request, res: Response) => {
   const result = await runMtprotoDiagnostic({
     apiId: req.query.apiId,
     phone: req.query.phone,
@@ -8333,7 +8358,7 @@ app.get('/api/mtproto/diagnose', requireAuthToken, async (req: Request, res: Res
   return res.json(result);
 });
 
-app.post('/api/mtproto/diagnose', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/diagnose', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { apiId, apiHash, phone, sessionId, source } = req.body || {};
   const result = await runMtprotoDiagnostic({
     apiId,
@@ -8345,7 +8370,7 @@ app.post('/api/mtproto/diagnose', requireAuthToken, async (req: Request, res: Re
   return res.json(result);
 });
 
-app.get('/api/mtproto/dc-config', requireAuthToken, async (req: Request, res: Response) => {
+app.get('/api/mtproto/dc-config', requireOperationsToken, async (req: Request, res: Response) => {
   const result = await runMtprotoDiagnostic({
     apiId: req.query.apiId,
     phone: req.query.phone,
@@ -8363,11 +8388,11 @@ app.get('/api/mtproto/dc-config', requireAuthToken, async (req: Request, res: Re
   });
 });
 
-app.get('/api/mtproto/logs', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/mtproto/logs', requireOperationsToken, (_req: Request, res: Response) => {
   res.json({ logs: mtprotoInitLogs });
 });
 
-app.get('/api/mtproto/logs/export', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/mtproto/logs/export', requireOperationsToken, (_req: Request, res: Response) => {
   const primaryUb = multiStore.userbots[0];
   const { useApiId, useApiHash } = resolveTelegramApiCredentials(undefined, undefined, primaryUb?.id);
   const payload = {
@@ -8390,12 +8415,12 @@ app.get('/api/mtproto/logs/export', requireAuthToken, (_req: Request, res: Respo
   return res.send(JSON.stringify(payload, null, 2));
 });
 
-app.delete('/api/mtproto/logs', requireTeamManagerToken, (_req: Request, res: Response) => {
+app.delete('/api/mtproto/logs', requireTelegramIntegrationToken, (_req: Request, res: Response) => {
   mtprotoInitLogs.length = 0;
   res.json({ success: true, logs: [] });
 });
 
-app.post('/api/mtproto/send-code', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/send-code', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { apiId, apiHash, phone, defaultCountryCode } = req.body || {};
   const cleanPhone = normalizePhoneE164(phone || DEFAULT_PHONE, defaultCountryCode);
   const { useApiId, useApiHash } = resolveTelegramApiCredentials(apiId, apiHash);
@@ -8463,7 +8488,7 @@ app.post('/api/mtproto/send-code', requireTeamManagerToken, async (req: Request,
   }
 });
 
-app.post('/api/mtproto/sign-in', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/sign-in', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { phoneCode, password, phoneCodeHash } = req.body || {};
   const cleanCode = String(phoneCode || '').trim().replace(/\s+/g, '');
   const hash = phoneCodeHash || pendingPhoneCodeHash;
@@ -8563,7 +8588,7 @@ app.post('/api/mtproto/sign-in', requireTeamManagerToken, async (req: Request, r
   }
 });
 
-app.post('/api/mtproto/connect-session', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/connect-session', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { apiId, apiHash, sessionString, phone } = req.body || {};
   const cleanSession = String(sessionString || '').trim();
   if (!isLikelyValidStringSession(cleanSession)) {
@@ -8624,7 +8649,7 @@ app.post('/api/mtproto/connect-session', requireTeamManagerToken, async (req: Re
   }
 });
 
-app.post('/api/mtproto/disconnect', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/disconnect', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   try {
     if (activeClient) {
       await activeClient.disconnect();
@@ -8671,7 +8696,7 @@ async function getCandidateCheckingSessions(preferredSessionId?: string): Promis
   return ready;
 }
 
-app.post('/api/mtproto/check-number', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/check-number', requireOperationsToken, async (req: Request, res: Response) => {
   const { phoneNumber, defaultCountryCode, sessionId } = req.body || {};
   if (!phoneNumber) {
     return res.status(400).json({ error: 'phoneNumber is required.' });
@@ -8807,7 +8832,7 @@ app.post('/api/mtproto/check-number', requireAuthToken, async (req: Request, res
   });
 });
 
-app.post('/api/mtproto/check-numbers', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/check-numbers', requireOperationsToken, async (req: Request, res: Response) => {
   const rawNumbers = Array.isArray(req.body?.phoneNumbers) ? req.body.phoneNumbers : [];
   const defaultCountryCode = req.body?.defaultCountryCode;
   const sessionId = req.body?.sessionId;
@@ -9119,7 +9144,7 @@ app.post('/api/mtproto/check-numbers', requireAuthToken, async (req: Request, re
 });
 
 // Identify Telegram @usernames for filtered contacts via CRM/Dialogs/GramJS/Telethon
-app.post('/api/mtproto/identify-usernames', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/identify-usernames', requireOperationsToken, async (req: Request, res: Response) => {
   const entries = Array.isArray(req.body?.entries) ? req.body.entries.slice(0, 100) : [];
   const preferredSessionId = req.body?.sessionId ? String(req.body.sessionId) : undefined;
   if (entries.length === 0) {
@@ -9441,7 +9466,7 @@ async function resolveChannelOrGroupEntity(
   return { entity };
 }
 
-app.get('/api/mtproto/dialogs', requireAuthToken, async (req: Request, res: Response) => {
+app.get('/api/mtproto/dialogs', requireOperationsToken, async (req: Request, res: Response) => {
   const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
   const readyPool = await getCandidateCheckingSessions(sessionId);
   if (readyPool.length === 0 && activeClient?.connected) {
@@ -9538,7 +9563,7 @@ app.get('/api/mtproto/dialogs', requireAuthToken, async (req: Request, res: Resp
   });
 });
 
-app.post('/api/mtproto/scrape-channel', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/scrape-channel', requireOperationsToken, async (req: Request, res: Response) => {
   const {
     target,
     sessionId,
@@ -10093,7 +10118,7 @@ app.post('/api/mtproto/scrape-channel', requireTeamManagerToken, async (req: Req
   });
 });
 
-app.post('/api/mtproto/send-message', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/mtproto/send-message', requireOperationsToken, async (req: Request, res: Response) => {
   const { target, message, defaultCountryCode } = req.body || {};
   if (!target || !message) {
     return res.status(400).json({ success: false, error: 'target and message are required.' });
@@ -10150,7 +10175,7 @@ app.post('/api/mtproto/send-message', requireAuthToken, async (req: Request, res
   }
 });
 
-app.get('/api/mtproto/telethon-script', requireTeamManagerToken, (req: Request, res: Response) => {
+app.get('/api/mtproto/telethon-script', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const scriptContent = `# ==============================================================================
 # TelePulse Enterprise - Multi-Session Python Telethon Worker
 # Supports: Proxy Binding (SOCKS5), Pre-flight @SpamBot Check, Load Balancing,
@@ -10241,7 +10266,7 @@ if __name__ == "__main__":
 // ==========================================
 // Telegram Bot API Endpoints (Preserved)
 // ==========================================
-app.post('/api/bot/verify', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/bot/verify', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { token } = req.body;
   if (!token) return res.status(400).json({ error: 'Telegram Bot Token is required.' });
   try {
@@ -10262,7 +10287,7 @@ app.post('/api/bot/verify', requireTeamManagerToken, async (req: Request, res: R
   }
 });
 
-app.post('/api/bot/send-message', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/send-message', requireOperationsToken, async (req: Request, res: Response) => {
   const { token, botToken, target, chatId, message, text } = req.body;
   const useToken = token || botToken;
   const useTarget = target || chatId;
@@ -10286,7 +10311,7 @@ app.post('/api/bot/send-message', requireAuthToken, async (req: Request, res: Re
   }
 });
 
-app.post('/api/bot/get-subscribers', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/get-subscribers', requireOperationsToken, async (req: Request, res: Response) => {
   const { token } = req.body;
   if (!token) return res.status(400).json({ error: 'Token is required.' });
   try {
@@ -10316,7 +10341,7 @@ app.post('/api/bot/get-subscribers', requireAuthToken, async (req: Request, res:
   }
 });
 
-app.post('/api/bot/delete-webhook', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/bot/delete-webhook', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const suppliedToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
   const activeSlots = getActiveBotSlotsForConsent();
   const useToken = suppliedToken && !suppliedToken.includes('••••') ? suppliedToken : activeSlots[0]?.botToken || '';
@@ -10345,7 +10370,7 @@ app.post('/api/bot/delete-webhook', requireTeamManagerToken, async (req: Request
   }
 });
 
-app.post('/api/bot/set-webhook', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/bot/set-webhook', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { webhookUrl, token } = req.body || {};
   const rawUrl = typeof webhookUrl === 'string' ? webhookUrl.trim() : '';
   if (!rawUrl) {
@@ -11450,7 +11475,7 @@ function ensureBotConsentPollerRunning() {
   }, 5000);
 }
 
-app.get('/api/bot/consent-status', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/bot/consent-status', requireOperationsToken, (_req: Request, res: Response) => {
   const poolBots = multiStore.apiPool
     .filter((s) => s.type === 'bot_api')
     .map((s) => ({
@@ -11520,7 +11545,7 @@ app.get('/api/subscribers/config', async (_req: Request, res: Response) => {
   });
 });
 
-app.get('/api/subscribers', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/subscribers', requireOperationsToken, (_req: Request, res: Response) => {
   res.json({
     success: true,
     pendingCount: botRecoveryStore.pendingWebSubscribers.filter((p) => p.status === 'pending').length,
@@ -11664,7 +11689,7 @@ app.post('/api/subscribers', publicFormRateLimiter, async (req: Request, res: Re
   });
 });
 
-app.delete('/api/subscribers/:subscriberId', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/subscribers/:subscriberId', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const before = botRecoveryStore.pendingWebSubscribers.length;
   botRecoveryStore.pendingWebSubscribers = botRecoveryStore.pendingWebSubscribers.filter(
     (p) => p.subscriberId !== req.params.subscriberId
@@ -11721,7 +11746,7 @@ async function handleTelegramWebhookRequest(req: Request, res: Response) {
 app.post('/telegram-webhook', handleTelegramWebhookRequest);
 app.post('/api/telegram-webhook', handleTelegramWebhookRequest);
 
-app.post('/api/bot/consent-settings', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/bot/consent-settings', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
   const { pollerEnabled, autoRequestPhone, autoDeliverOnOptIn, welcomeMessage } = req.body || {};
   if (typeof pollerEnabled === 'boolean') botRecoveryStore.settings.pollerEnabled = pollerEnabled;
   if (typeof autoRequestPhone === 'boolean') botRecoveryStore.settings.autoRequestPhone = autoRequestPhone;
@@ -11736,7 +11761,7 @@ app.post('/api/bot/consent-settings', requireTeamManagerToken, async (req: Reque
   res.json({ success: true, settings: botRecoveryStore.settings });
 });
 
-app.post('/api/bot/poll-now', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/poll-now', requireOperationsToken, async (req: Request, res: Response) => {
   const token = typeof req.body?.token === 'string' ? req.body.token.trim() : undefined;
   const forceDeleteWebhook = req.body?.forceDeleteWebhook === true;
   if (botRecoveryStore.settings.webhookActive && !forceDeleteWebhook) {
@@ -11754,7 +11779,7 @@ app.post('/api/bot/poll-now', requireAuthToken, async (req: Request, res: Respon
   res.json({ success: !result.error || result.polledBots > 0, ...result });
 });
 
-app.post('/api/bot/subscribers/sync-crm', requireTeamManagerToken, (_req: Request, res: Response) => {
+app.post('/api/bot/subscribers/sync-crm', requireTelegramIntegrationToken, (_req: Request, res: Response) => {
   const syncedContacts: CrmContact[] = [];
   for (const sub of botRecoveryStore.subscribers) {
     const crmContact = linkSubscriberToCrmContact({
@@ -11776,7 +11801,7 @@ app.post('/api/bot/subscribers/sync-crm', requireTeamManagerToken, (_req: Reques
   res.json({ success: true, syncedCount: syncedContacts.length, contacts: syncedContacts });
 });
 
-app.post('/api/bot/recovery/enqueue', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/recovery/enqueue', requireOperationsToken, async (req: Request, res: Response) => {
   const { campaignId, campaignName, messageText, recipients, buttonText, buttonUrl, backupId } = req.body || {};
   if (!Array.isArray(recipients) || recipients.length === 0) {
     return res.status(400).json({ success: false, error: 'recipients array is required.' });
@@ -11854,7 +11879,7 @@ app.post('/api/bot/recovery/enqueue', requireAuthToken, async (req: Request, res
   });
 });
 
-app.post('/api/bot/recovery/retry', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/recovery/retry', requireOperationsToken, async (req: Request, res: Response) => {
   const { id } = req.body || {};
   const activeBots = getActiveBotSlotsForConsent();
   if (activeBots.length === 0) {
@@ -11914,14 +11939,14 @@ app.post('/api/bot/recovery/retry', requireAuthToken, async (req: Request, res: 
   res.json({ success: true, delivered, stillAwaiting, failed });
 });
 
-app.delete('/api/bot/recovery/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/bot/recovery/:id', requireOperationsToken, (req: Request, res: Response) => {
   const before = botRecoveryStore.recoveryQueue.length;
   botRecoveryStore.recoveryQueue = botRecoveryStore.recoveryQueue.filter((i) => i.id !== req.params.id);
   saveBotRecoveryStore();
   res.json({ success: before !== botRecoveryStore.recoveryQueue.length });
 });
 
-app.delete('/api/bot/recovery', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/bot/recovery', requireOperationsToken, (req: Request, res: Response) => {
   const onlyDelivered = req.query.onlyDelivered === 'true';
   botRecoveryStore.recoveryQueue = onlyDelivered
     ? botRecoveryStore.recoveryQueue.filter((i) => i.status === 'awaiting_consent')
@@ -11930,7 +11955,7 @@ app.delete('/api/bot/recovery', requireTeamManagerToken, (req: Request, res: Res
   res.json({ success: true, remaining: botRecoveryStore.recoveryQueue.length });
 });
 
-app.post('/api/campaigns/:id/recover-via-bot', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/campaigns/:id/recover-via-bot', requireOperationsToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const { backupId, campaignName, messageText, pendingRecipients, autoAppendOptOutFooter = true } = req.body || {};
 
@@ -12081,13 +12106,13 @@ interface BotBulkJobState {
 
 const botBulkJobs = new Map<string, BotBulkJobState>();
 
-app.get('/api/bot/send-bulk/:jobId', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/bot/send-bulk/:jobId', requireOperationsToken, (req: Request, res: Response) => {
   const job = botBulkJobs.get(req.params.jobId);
   if (!job) return res.status(404).json({ success: false, error: 'Bot bulk job not found.' });
   res.json({ success: true, job });
 });
 
-app.post('/api/bot/send-bulk', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/bot/send-bulk', requireOperationsToken, async (req: Request, res: Response) => {
   const {
     batchName = 'Bot Contact Broadcast',
     botToken,
@@ -12403,21 +12428,21 @@ interface VerifiedBroadcastJobState {
 
 const verifiedBroadcastJobs = new Map<string, VerifiedBroadcastJobState>();
 
-app.get('/api/bot/campaign-logs', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/bot/campaign-logs', requireOperationsToken, (_req: Request, res: Response) => {
   res.json({
     success: true,
     logs: botRecoveryStore.campaignLogs.slice(0, 200),
   });
 });
 
-app.delete('/api/bot/campaign-logs', requireTeamManagerToken, (_req: Request, res: Response) => {
+app.delete('/api/bot/campaign-logs', requireTelegramIntegrationToken, (_req: Request, res: Response) => {
   botRecoveryStore.campaignLogs = [];
   saveBotRecoveryStore();
   broadcastEvent('crm:sync', { reason: 'campaign_logs_cleared', ts: Date.now() });
   res.json({ success: true });
 });
 
-app.get('/api/bot/broadcast-verified/:jobId', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/bot/broadcast-verified/:jobId', requireOperationsToken, (req: Request, res: Response) => {
   const job = verifiedBroadcastJobs.get(req.params.jobId);
   if (!job) {
     return res.status(404).json({ success: false, error: 'Verified broadcast job not found.' });
@@ -12627,8 +12652,8 @@ async function handleVerifiedSubscribersBroadcast(req: Request, res: Response) {
   return res.json({ success: true, job });
 }
 
-app.post('/api/bot/broadcast-verified', requireAuthToken, handleVerifiedSubscribersBroadcast);
-app.post('/api/subscribers/broadcast', requireAuthToken, handleVerifiedSubscribersBroadcast);
+app.post('/api/bot/broadcast-verified', requireOperationsToken, handleVerifiedSubscribersBroadcast);
+app.post('/api/subscribers/broadcast', requireOperationsToken, handleVerifiedSubscribersBroadcast);
 
 // ==========================================
 // Multi-API Pool & Unlimited Telegram ID Dispatch Engine
@@ -13284,13 +13309,13 @@ async function processUnlimitedJob(job: UnlimitedJobState) {
   }
 }
 
-app.get('/api/api-pool', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/api-pool', requireOperationsToken, (req: Request, res: Response) => {
   res.json({
     apis: multiStore.apiPool.map(sanitizeApiSlotForClient),
   });
 });
 
-app.post('/api/api-pool/sync-from-sessions', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/api-pool/sync-from-sessions', requireTelegramIntegrationToken, (req: Request, res: Response) => {
   const { botToken, botUsername } = req.body || {};
   let added = 0;
 
@@ -13357,7 +13382,7 @@ app.post('/api/api-pool/sync-from-sessions', requireTeamManagerToken, (req: Requ
   res.json({ success: true, added, apis: multiStore.apiPool.map(sanitizeApiSlotForClient) });
 });
 
-app.post('/api/api-pool', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/api-pool', requireIntegrationManagerToken, async (req: Request, res: Response) => {
   const {
     id,
     label,
@@ -13449,7 +13474,7 @@ app.post('/api/api-pool', requireTeamManagerToken, async (req: Request, res: Res
   res.json({ success: true, api: sanitized });
 });
 
-app.post('/api/api-pool/:id/verify', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/api-pool/:id/verify', requireIntegrationManagerToken, async (req: Request, res: Response) => {
   const { id } = req.params;
   const slot = multiStore.apiPool.find((s) => s.id === id);
   if (!slot) return res.status(404).json({ success: false, error: 'API slot not found.' });
@@ -13615,7 +13640,11 @@ app.post('/api/api-pool/:id/verify', requireTeamManagerToken, async (req: Reques
   });
 });
 
-app.post('/api/sms/test', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/sms/test', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'sms') && !canUseIntegrationPlatform(actorUser, 'telegram')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: SMS/Telegram integration is not assigned to your account.' });
+  }
   const { slotId, to, message } = req.body || {};
   if (!slotId || !to || !message) {
     return res.status(400).json({ success: false, error: 'slotId, to, and message are required.' });
@@ -13657,7 +13686,7 @@ app.post('/api/sms/test', requireTeamManagerToken, async (req: Request, res: Res
   return res.status(400).json({ success: false, error: result.error || 'Test delivery failed.' });
 });
 
-app.post('/api/api-pool/:id/toggle', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/api-pool/:id/toggle', requireIntegrationManagerToken, (req: Request, res: Response) => {
   const { id } = req.params;
   const { enabled, resetErrors } = req.body || {};
   const slot = multiStore.apiPool.find((s) => s.id === id);
@@ -13696,21 +13725,21 @@ app.post('/api/api-pool/:id/toggle', requireTeamManagerToken, (req: Request, res
   res.json({ success: true, api: sanitized });
 });
 
-app.delete('/api/api-pool/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/api-pool/:id', requireIntegrationManagerToken, (req: Request, res: Response) => {
   const { id } = req.params;
   multiStore.apiPool = multiStore.apiPool.filter((s) => s.id !== id);
   saveMultiStore();
   res.json({ success: true });
 });
 
-app.get('/api/dispatch/unlimited', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/dispatch/unlimited', requireOperationsToken, (req: Request, res: Response) => {
   const jobs = Array.from(unlimitedJobs.values())
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .map(summarizeUnlimitedJob);
   res.json({ jobs });
 });
 
-app.get('/api/dispatch/unlimited/:jobId/results', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/dispatch/unlimited/:jobId/results', requireOperationsToken, (req: Request, res: Response) => {
   const job = unlimitedJobs.get(req.params.jobId);
   if (!job) return res.status(404).json({ error: 'Job not found' });
   res.json({
@@ -13719,7 +13748,7 @@ app.get('/api/dispatch/unlimited/:jobId/results', requireAuthToken, (req: Reques
   });
 });
 
-app.post('/api/dispatch/unlimited', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/dispatch/unlimited', requireOperationsToken, (req: Request, res: Response) => {
   const {
     name,
     messageText,
@@ -13800,7 +13829,7 @@ app.post('/api/dispatch/unlimited', requireAuthToken, (req: Request, res: Respon
   res.json({ success: true, job: summarizeUnlimitedJob(job) });
 });
 
-app.post('/api/dispatch/unlimited/:jobId/append', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/dispatch/unlimited/:jobId/append', requireOperationsToken, (req: Request, res: Response) => {
   const job = unlimitedJobs.get(req.params.jobId);
   if (!job) return res.status(404).json({ success: false, error: 'Dispatch job not found.' });
 
@@ -13836,7 +13865,7 @@ app.post('/api/dispatch/unlimited/:jobId/append', requireAuthToken, (req: Reques
   res.json({ success: true, appended: appended.length, job: summarizeUnlimitedJob(job) });
 });
 
-app.post('/api/dispatch/unlimited/:jobId/control', requireAuthToken, (req: Request, res: Response) => {
+app.post('/api/dispatch/unlimited/:jobId/control', requireOperationsToken, (req: Request, res: Response) => {
   const job = unlimitedJobs.get(req.params.jobId);
   if (!job) return res.status(404).json({ success: false, error: 'Dispatch job not found.' });
 
@@ -13968,7 +13997,7 @@ app.post('/api/translate-batch', requireAuthToken, async (req: Request, res: Res
 // ==========================================
 // Live Webhook Test Endpoint (SSRF-guarded + HMAC-SHA256)
 // ==========================================
-app.post('/api/webhooks/test', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/webhooks/test', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const { endpointUrl, secretToken, eventName, payload } = req.body || {};
   if (!endpointUrl || !eventName) {
     return res.status(400).json({ success: false, error: 'endpointUrl and eventName are required.' });
@@ -14037,7 +14066,7 @@ app.get(['/telepulse-crm.zip', '/api/download-plugin'], (req: Request, res: Resp
 const AUTH_STORE_PATH = path.resolve(process.cwd(), '.telepulse-auth.json');
 const AUTHORIZED_ADMIN_EMAIL = (process.env.ADMIN_GOOGLE_EMAIL || 'hidden25soul@gmail.com').trim().toLowerCase();
 
-type AuthRole = 'admin' | 'moderator' | 'editor' | 'viewer';
+type AuthRole = 'super_admin' | 'admin' | 'editor' | 'moderator' | 'member';
 
 interface StoredAuthUser {
   id: string;
@@ -14050,6 +14079,8 @@ interface StoredAuthUser {
   avatar: string;
   department: string;
   assignedPort: number;
+  permissions?: { chatHistory?: boolean };
+  assignedPlatforms?: string[];
   passwordHash?: string;
   passwordSalt?: string;
   tokenVersion: number;
@@ -14110,7 +14141,7 @@ interface StoredSignupRequest {
   username: string;
   name: string;
   email: string;
-  requestedRole: 'moderator' | 'editor' | 'viewer';
+  requestedRole: 'editor' | 'moderator' | 'member';
   department: string;
   reason?: string;
   signupPlatform?: SignupPlatform;
@@ -14212,12 +14243,14 @@ function loadAuthStore(): AuthStoreData {
     username: 'Admin4141',
     name: 'Admin4141',
     email: AUTHORIZED_ADMIN_EMAIL,
-    role: 'admin',
+    role: 'super_admin',
     status: 'approved',
     googleLinked: true,
     avatar: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80',
     department: 'Executive Operations',
     assignedPort: 200,
+    permissions: { chatHistory: true },
+    assignedPlatforms: [...ALL_ASSIGNABLE_PLATFORMS],
     passwordSalt: defaultSalt,
     passwordHash: defaultHash,
     tokenVersion: 1,
@@ -14239,10 +14272,12 @@ function loadAuthStore(): AuthStoreData {
         id: 'usr_admin',
         username: isLegacyAdmin ? 'Admin4141' : rawAdmin.username,
         name: isLegacyAdmin ? 'Admin4141' : rawAdmin.name || 'Admin4141',
-        role: 'admin',
+        role: 'super_admin',
         status: 'approved',
         googleLinked: true,
         email: AUTHORIZED_ADMIN_EMAIL,
+        permissions: { chatHistory: true },
+        assignedPlatforms: [...ALL_ASSIGNABLE_PLATFORMS],
         passwordSalt: isLegacyAdmin ? defaultSalt : rawAdmin.passwordSalt ?? defaultSalt,
         passwordHash: isLegacyAdmin ? defaultHash : rawAdmin.passwordHash ?? defaultHash,
         tokenVersion: Number(rawAdmin.tokenVersion) || 1,
@@ -14252,12 +14287,29 @@ function loadAuthStore(): AuthStoreData {
           ? parsed.sessionSecret
           : crypto.randomBytes(32).toString('hex');
       const rawContact = parsed?.adminTelegramContact;
+      const normalizedUsers: StoredAuthUser[] = Array.isArray(parsed?.users)
+        ? parsed.users
+            .filter((u: any) => u && u.id !== 'usr_admin')
+            .map((u: any) => ({
+              ...u,
+              role: normalizeUserRole(u.role),
+              permissions: u.permissions && typeof u.permissions === 'object' ? { chatHistory: Boolean(u.permissions.chatHistory) } : { chatHistory: false },
+              assignedPlatforms: Array.isArray(u.assignedPlatforms) ? u.assignedPlatforms : undefined,
+            }))
+        : [];
+      const normalizedRequests: StoredSignupRequest[] = Array.isArray(parsed?.signupRequests)
+        ? parsed.signupRequests.map((r: any) => {
+            const norm = normalizeUserRole(r?.requestedRole);
+            return {
+              ...r,
+              requestedRole: norm === 'editor' || norm === 'moderator' ? norm : 'member',
+            };
+          })
+        : [];
       return {
         admin: loadedAdmin,
-        users: Array.isArray(parsed?.users)
-          ? parsed.users.filter((u: any) => u && u.id !== 'usr_admin')
-          : [],
-        signupRequests: Array.isArray(parsed?.signupRequests) ? parsed.signupRequests : [],
+        users: normalizedUsers,
+        signupRequests: normalizedRequests,
         optInLeads: Array.isArray(parsed?.optInLeads) ? parsed.optInLeads : [],
         adminTelegramContact: {
           handle: String(rawContact?.handle || DEFAULT_ADMIN_TELEGRAM_CONTACT.handle),
@@ -14328,12 +14380,13 @@ function markUserOffline(userId: string) {
 }
 
 function sanitizeUser(user: StoredAuthUser) {
+  const role = normalizeUserRole(user.role);
   return {
     id: user.id,
     username: user.username,
     name: user.name,
     email: user.email,
-    role: user.role,
+    role,
     status: user.status,
     isOnline: isUserCurrentlyOnline(user),
     lastActiveAt: userLastActiveIso.get(user.id) || user.approvedAt || user.createdAt,
@@ -14341,6 +14394,19 @@ function sanitizeUser(user: StoredAuthUser) {
     avatar: user.avatar,
     department: user.department,
     assignedPort: user.assignedPort,
+    permissions: {
+      chatHistory:
+        role === 'super_admin' || role === 'admin' || role === 'moderator'
+          ? true
+          : role === 'editor'
+          ? Boolean(user.permissions?.chatHistory)
+          : false,
+    },
+    assignedPlatforms: getEffectiveAssignedPlatforms({
+      role,
+      permissions: user.permissions,
+      assignedPlatforms: user.assignedPlatforms as any,
+    }),
     createdAt: user.createdAt,
     approvedAt: user.approvedAt,
     approvedBy: user.approvedBy,
@@ -14429,32 +14495,111 @@ function requireAuthToken(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-function requireAdminToken(req: Request, res: Response, next: NextFunction) {
+function requireSuperAdminToken(req: Request, res: Response, next: NextFunction) {
   const user = resolveUserFromBearer(req);
   if (!user) {
-    return res.status(401).json({ success: false, error: 'Administrator authentication required.' });
+    return res.status(401).json({ success: false, error: 'Super Admin authentication required.' });
   }
-  if (user.role !== 'admin') {
-    return res.status(403).json({ success: false, error: 'Forbidden: Administrator privileges required.' });
+  if (normalizeUserRole(user.role) !== 'super_admin') {
+    return res.status(403).json({ success: false, error: 'Forbidden: Super Admin privileges required.' });
   }
   (req as any).authUser = user;
   next();
 }
 
-function requireTeamManagerToken(req: Request, res: Response, next: NextFunction) {
+function requireAdminOrSuperAdminToken(req: Request, res: Response, next: NextFunction) {
+  const user = resolveUserFromBearer(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Administrator authentication required.' });
+  }
+  const role = normalizeUserRole(user.role);
+  if (role !== 'super_admin' && role !== 'admin') {
+    return res.status(403).json({ success: false, error: 'Forbidden: Super Admin or Admin privileges required.' });
+  }
+  (req as any).authUser = user;
+  next();
+}
+
+function requireGlobalIntegrationRuleToken(req: Request, res: Response, next: NextFunction) {
   const user = resolveUserFromBearer(req);
   if (!user) {
     return res.status(401).json({ success: false, error: 'Authentication required.' });
   }
-  if (user.role !== 'admin' && user.role !== 'editor') {
+  const access = getPlatformIntegrationAccess(user);
+  if (access !== 'full' && access !== 'rules') {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: Administrator or Editor privileges required for team provisioning.',
+      error: 'Forbidden: Super Admin or Admin Rules privileges required for global proxy or webhook settings.',
     });
   }
   (req as any).authUser = user;
   next();
 }
+
+function requireIntegrationManagerToken(req: Request, res: Response, next: NextFunction) {
+  const user = resolveUserFromBearer(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (getPlatformIntegrationAccess(user) === 'none') {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Platform Integration access requires Super Admin, Admin, or Editor.',
+    });
+  }
+  (req as any).authUser = user;
+  next();
+}
+
+function requireTelegramIntegrationToken(req: Request, res: Response, next: NextFunction) {
+  const user = resolveUserFromBearer(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (getPlatformIntegrationAccess(user) === 'none' || !canUseIntegrationPlatform(user, 'telegram')) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Telegram integration is not enabled for your role or assigned platforms.',
+    });
+  }
+  (req as any).authUser = user;
+  next();
+}
+
+function requireOperationsToken(req: Request, res: Response, next: NextFunction) {
+  const user = resolveUserFromBearer(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  const role = normalizeUserRole(user.role);
+  if (role === 'member') {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Member accounts only have access to Live Chat and Fullscreen Chat.',
+    });
+  }
+  (req as any).authUser = user;
+  next();
+}
+
+function requireChatHistoryToken(req: Request, res: Response, next: NextFunction) {
+  const user = resolveUserFromBearer(req);
+  if (!user) {
+    return res.status(401).json({ success: false, error: 'Authentication required.' });
+  }
+  if (!canAccessChatHistory(user)) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Chat History permission is not granted for your account.',
+    });
+  }
+  (req as any).authUser = user;
+  next();
+}
+
+// Legacy alias kept mapped strictly to Super Admin & Admin for team management
+const requireTeamManagerToken = requireAdminOrSuperAdminToken;
+const requireAdminToken = requireAdminOrSuperAdminToken;
 
 // Public auth status & config (exposes no user lists or secrets)
 app.get('/api/auth/status', (_req: Request, res: Response) => {
@@ -14527,7 +14672,7 @@ app.post('/api/auth/admin-login', authRateLimiter, (req: Request, res: Response)
   });
 });
 
-app.patch('/api/auth/admin/telegram-contact', requireAdminToken, (req: Request, res: Response) => {
+app.patch('/api/auth/admin/telegram-contact', requireSuperAdminToken, (req: Request, res: Response) => {
   const rawHandle = String(req.body?.handle || '').trim();
   const rawUrl = String(req.body?.url || '').trim();
   const rawLabel = String(req.body?.label || '').trim().slice(0, 60);
@@ -15031,8 +15176,9 @@ app.post('/api/auth/one-click-login', authRateLimiter, async (req: Request, res:
       : undefined;
 
     if (matchedUser) {
-      // Only auto-complete if password was NOT mismatched; require signed-in token or prompt if Admin
-      if (matchedUser.role !== 'admin') {
+      // Only auto-complete if password was NOT mismatched; require signed-in token or prompt if Super Admin / Admin
+      const mRole = normalizeUserRole(matchedUser.role);
+      if (mRole !== 'super_admin' && mRole !== 'admin') {
         markUserOnline(matchedUser.id);
         const token = signAuthToken(matchedUser);
         return res.json({
@@ -15102,10 +15248,9 @@ app.post('/api/auth/signup-request', authRateLimiter, (req: Request, res: Respon
     return res.status(400).json({ success: false, error: passCheck.error });
   }
 
-  const allowedSignupRoles = new Set(['moderator', 'editor', 'viewer']);
-  const finalRole = allowedSignupRoles.has(String(requestedRole))
-    ? (String(requestedRole) as 'moderator' | 'editor' | 'viewer')
-    : 'viewer';
+  const normalizedReqRole = normalizeUserRole(requestedRole);
+  const finalRole: 'editor' | 'moderator' | 'member' =
+    normalizedReqRole === 'editor' || normalizedReqRole === 'moderator' ? normalizedReqRole : 'member';
 
   const usernameExists =
     cleanUsername === authStore.admin.username.toLowerCase() ||
@@ -15208,7 +15353,7 @@ app.get('/api/auth/signup-status/:id', (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/optin-leads', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/optin-leads', requireOperationsToken, (_req: Request, res: Response) => {
   return res.json({
     success: true,
     leads: authStore.optInLeads,
@@ -15266,9 +15411,9 @@ app.patch('/api/optin-leads/:id', requireTeamManagerToken, (req: Request, res: R
     if (lead.signupRequestId) {
       const reqItem = authStore.signupRequests.find((r) => r.id === lead.signupRequestId);
       if (reqItem && reqItem.status === 'pending') {
-        const finalRole: AuthRole = ['moderator', 'editor', 'viewer'].includes(reqItem.requestedRole)
-          ? reqItem.requestedRole
-          : 'viewer';
+        const normRole = normalizeUserRole(reqItem.requestedRole);
+        const finalRole: AuthRole =
+          normRole === 'editor' || normRole === 'moderator' || normRole === 'member' ? normRole : 'member';
         const usernameTaken =
           reqItem.username.toLowerCase() === authStore.admin.username.toLowerCase() ||
           authStore.users.some((u) => u.username.toLowerCase() === reqItem.username.toLowerCase());
@@ -15322,7 +15467,7 @@ app.patch('/api/optin-leads/:id', requireTeamManagerToken, (req: Request, res: R
   return res.json({ success: true, lead, approvedUser });
 });
 
-app.post('/api/optin-leads/use-as-contacts', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/optin-leads/use-as-contacts', requireOperationsToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const rawIds = Array.isArray(req.body?.leadIds) ? req.body.leadIds.map(String) : null;
   const targets = authStore.optInLeads.filter((l) => {
@@ -15437,8 +15582,8 @@ app.get('/api/auth/me', requireAuthToken, (req: Request, res: Response) => {
   });
 });
 
-// Admin & Editor: list all users and signup approval requests
-app.get('/api/auth/users', requireTeamManagerToken, (_req: Request, res: Response) => {
+// Super Admin & Admin: list all users and signup approval requests
+app.get('/api/auth/users', requireAdminOrSuperAdminToken, (_req: Request, res: Response) => {
   res.json({
     success: true,
     users: [sanitizeUser(authStore.admin), ...authStore.users.map(sanitizeUser)],
@@ -15448,10 +15593,10 @@ app.get('/api/auth/users', requireTeamManagerToken, (_req: Request, res: Respons
   });
 });
 
-// Admin & Editor: create approved team account directly (ONLY Admin can create another Admin)
-app.post('/api/auth/users', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: create approved team account (ONLY Super Admin can create Admin; Admin can create Editor, Moderator, Member)
+app.post('/api/auth/users', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
-  const { name, username, password, email, role, department } = req.body || {};
+  const { name, username, password, email, role, department, permissions, assignedPlatforms } = req.body || {};
   const cleanName = String(name || '').trim();
   const cleanUsername = normalizeUsername(username);
   const cleanEmail = String(email || `${cleanUsername}@telepulse.enterprise`).trim().toLowerCase();
@@ -15473,17 +15618,18 @@ app.post('/api/auth/users', requireTeamManagerToken, (req: Request, res: Respons
     return res.status(400).json({ success: false, error: passCheck.error });
   }
 
-  const allowedRoles: AuthRole[] = ['admin', 'moderator', 'editor', 'viewer'];
-  if (!allowedRoles.includes(role)) {
+  const normalizedRole = normalizeUserRole(role);
+  const creatableRoles: AuthRole[] = ['admin', 'editor', 'moderator', 'member'];
+  if (!creatableRoles.includes(normalizedRole) || String(role || '').toLowerCase() === 'super_admin') {
     return res.status(400).json({
       success: false,
-      error: 'New team accounts must be assigned admin, moderator, editor, or viewer role.',
+      error: 'New team accounts must be assigned admin, editor, moderator, or member role.',
     });
   }
-  if (role === 'admin' && actorUser.role !== 'admin') {
+  if (!canCreateRole(actorUser, normalizedRole)) {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: Only an Administrator can create additional Administrator accounts.',
+      error: 'Forbidden: Only Super Admin can create Admin accounts.',
     });
   }
 
@@ -15494,6 +15640,12 @@ app.post('/api/auth/users', requireTeamManagerToken, (req: Request, res: Respons
     return res.status(409).json({ success: false, error: `Username "@${cleanUsername}" is already taken.` });
   }
 
+  const cleanAssignedPlatforms = Array.isArray(assignedPlatforms)
+    ? assignedPlatforms
+        .map((p: unknown) => String(p || '').toLowerCase())
+        .filter((p: string) => (ALL_ASSIGNABLE_PLATFORMS as readonly string[]).includes(p))
+    : undefined;
+
   const { hash, salt } = hashPassword(passCheck.password);
   const now = new Date().toISOString();
   const newUser: StoredAuthUser = {
@@ -15501,12 +15653,17 @@ app.post('/api/auth/users', requireTeamManagerToken, (req: Request, res: Respons
     username: cleanUsername,
     name: cleanName,
     email: cleanEmail,
-    role,
+    role: normalizedRole,
     status: 'approved',
     googleLinked: false,
     avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
-    department: String(department || (role === 'admin' ? 'Executive Operations' : 'Customer Support & Inbox')).trim(),
+    department: String(department || (normalizedRole === 'admin' ? 'Executive Operations' : 'Customer Support & Inbox')).trim(),
     assignedPort: 201 + authStore.users.length,
+    permissions:
+      permissions && typeof permissions === 'object'
+        ? { chatHistory: Boolean(permissions.chatHistory) }
+        : { chatHistory: normalizedRole === 'admin' || normalizedRole === 'moderator' },
+    assignedPlatforms: cleanAssignedPlatforms && cleanAssignedPlatforms.length > 0 ? cleanAssignedPlatforms : undefined,
     passwordHash: hash,
     passwordSalt: salt,
     tokenVersion: 1,
@@ -15524,14 +15681,14 @@ app.post('/api/auth/users', requireTeamManagerToken, (req: Request, res: Respons
   });
 });
 
-// Admin & Editor: update user role, status (approved/suspended), or reset password (4-60 chars)
-app.patch('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: update user role, permissions, assignedPlatforms, status, or password
+app.patch('/api/auth/users/:id', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
   if (id === authStore.admin.id) {
     return res.status(400).json({
       success: false,
-      error: 'Use the Administrator Credentials panel to update Primary Admin ID or password.',
+      error: 'Use the Super Admin Credentials panel to update Primary Super Admin ID or password.',
     });
   }
 
@@ -15540,31 +15697,45 @@ app.patch('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: Re
     return res.status(404).json({ success: false, error: 'User account not found.' });
   }
 
-  if (target.role === 'admin' && actorUser.role !== 'admin') {
+  const targetCurrentRole = normalizeUserRole(target.role);
+  if (!canModifyUser(actorUser, targetCurrentRole)) {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: Only an Administrator can modify Administrator accounts.',
+      error: 'Forbidden: Only Super Admin can modify Admin accounts.',
     });
   }
 
-  const { role, status, password, department, name } = req.body || {};
+  const { role, status, password, department, name, permissions, assignedPlatforms } = req.body || {};
   if (role !== undefined) {
-    if (!['admin', 'moderator', 'editor', 'viewer'].includes(role)) {
+    const nextRole = normalizeUserRole(role);
+    if (!['admin', 'editor', 'moderator', 'member'].includes(nextRole) || String(role).toLowerCase() === 'super_admin') {
       return res.status(400).json({ success: false, error: 'Invalid team role specified.' });
     }
-    if (role === 'admin' && actorUser.role !== 'admin') {
+    if (!canCreateRole(actorUser, nextRole)) {
       return res.status(403).json({
         success: false,
-        error: 'Forbidden: Only an Administrator can promote accounts to Administrator.',
+        error: 'Forbidden: Only Super Admin can promote accounts to Admin.',
       });
     }
-    if (target.id === actorUser.id && role !== target.role) {
+    if (target.id === actorUser.id && nextRole !== targetCurrentRole) {
       return res.status(400).json({
         success: false,
         error: 'You cannot demote your own currently active account.',
       });
     }
-    target.role = role;
+    target.role = nextRole;
+  }
+  if (permissions && typeof permissions === 'object') {
+    target.permissions = {
+      ...(target.permissions || {}),
+      chatHistory: Boolean(permissions.chatHistory),
+    };
+  }
+  if (Array.isArray(assignedPlatforms)) {
+    const cleaned = assignedPlatforms
+      .map((p: unknown) => String(p || '').toLowerCase())
+      .filter((p: string) => (ALL_ASSIGNABLE_PLATFORMS as readonly string[]).includes(p));
+    target.assignedPlatforms = cleaned;
   }
   if (status !== undefined) {
     if (status !== 'approved' && status !== 'suspended') {
@@ -15602,12 +15773,12 @@ app.patch('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: Re
   return res.json({ success: true, user: sanitizeUser(target) });
 });
 
-// Admin & Editor: delete non-protected user (Editors cannot delete Admins; Admins cannot delete usr_admin or self)
-app.delete('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: delete non-protected user (Admins cannot delete Admins or Super Admin)
+app.delete('/api/auth/users/:id', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
   if (id === authStore.admin.id) {
-    return res.status(403).json({ success: false, error: 'Primary Administrator account cannot be deleted.' });
+    return res.status(403).json({ success: false, error: 'Primary Super Admin account cannot be deleted.' });
   }
   if (id === actorUser.id) {
     return res.status(400).json({ success: false, error: 'You cannot delete your own active session account.' });
@@ -15616,10 +15787,10 @@ app.delete('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: R
   if (!target) {
     return res.status(404).json({ success: false, error: 'User account not found.' });
   }
-  if (target.role === 'admin' && actorUser.role !== 'admin') {
+  if (!canModifyUser(actorUser, normalizeUserRole(target.role))) {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: Only an Administrator can delete Administrator accounts.',
+      error: 'Forbidden: Only Super Admin can delete Admin accounts.',
     });
   }
   authStore.users = authStore.users.filter((u) => u.id !== id);
@@ -15627,8 +15798,8 @@ app.delete('/api/auth/users/:id', requireTeamManagerToken, (req: Request, res: R
   return res.json({ success: true });
 });
 
-// Admin & Editor: approve pending signup request (only Admin may approve as admin)
-app.post('/api/auth/requests/:id/approve', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: approve pending signup request (only Super Admin may approve as admin)
+app.post('/api/auth/requests/:id/approve', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const reqItem = authStore.signupRequests.find((r) => r.id === req.params.id);
   if (!reqItem) {
@@ -15638,17 +15809,15 @@ app.post('/api/auth/requests/:id/approve', requireTeamManagerToken, (req: Reques
     return res.status(400).json({ success: false, error: `Signup request is already ${reqItem.status}.` });
   }
 
-  const requestedOrOverrideRole = req.body?.role || reqItem.requestedRole;
-  const finalRole: AuthRole = ['admin', 'moderator', 'editor', 'viewer'].includes(
-    requestedOrOverrideRole
-  )
+  const requestedOrOverrideRole = normalizeUserRole(req.body?.role || reqItem.requestedRole);
+  const finalRole: AuthRole = ['admin', 'editor', 'moderator', 'member'].includes(requestedOrOverrideRole)
     ? requestedOrOverrideRole
-    : 'viewer';
+    : 'member';
 
-  if (finalRole === 'admin' && actorUser.role !== 'admin') {
+  if (!canCreateRole(actorUser, finalRole)) {
     return res.status(403).json({
       success: false,
-      error: 'Forbidden: Only an Administrator can approve an application as Administrator.',
+      error: 'Forbidden: Only Super Admin can approve an application as Admin.',
     });
   }
 
@@ -15671,6 +15840,10 @@ app.post('/api/auth/requests/:id/approve', requireTeamManagerToken, (req: Reques
     avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=120&auto=format&fit=crop&q=80',
     department: reqItem.department || 'General Operations',
     assignedPort: 201 + authStore.users.length,
+    permissions: {
+      chatHistory: finalRole === 'admin' || finalRole === 'moderator' ? true : Boolean(req.body?.permissions?.chatHistory),
+    },
+    assignedPlatforms: Array.isArray(req.body?.assignedPlatforms) ? req.body.assignedPlatforms : undefined,
     passwordHash: reqItem.passwordHash,
     passwordSalt: reqItem.passwordSalt,
     tokenVersion: 1,
@@ -15747,8 +15920,8 @@ app.post('/api/auth/requests/:id/approve', requireTeamManagerToken, (req: Reques
   });
 });
 
-// Admin & Editor: reject pending signup request
-app.post('/api/auth/requests/:id/reject', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: reject pending signup request
+app.post('/api/auth/requests/:id/reject', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const reqItem = authStore.signupRequests.find((r) => r.id === req.params.id);
   if (!reqItem) {
@@ -15761,7 +15934,7 @@ app.post('/api/auth/requests/:id/reject', requireTeamManagerToken, (req: Request
   reqItem.status = 'rejected';
   reqItem.reviewedAt = new Date().toISOString();
   reqItem.reviewedBy = actorUser.username;
-  reqItem.reviewNote = String(req.body?.reviewNote || 'Declined by Team Manager').trim();
+  reqItem.reviewNote = String(req.body?.reviewNote || 'Declined by Team Administrator').trim();
 
   const matchingLead = authStore.optInLeads.find((l) => l.signupRequestId === reqItem.id);
   if (matchingLead) {
@@ -15777,8 +15950,8 @@ app.post('/api/auth/requests/:id/reject', requireTeamManagerToken, (req: Request
   });
 });
 
-// Admin-only: update Administrator ID/username and password (4-60 chars)
-app.post('/api/auth/admin/credentials', requireAdminToken, (req: Request, res: Response) => {
+// Super Admin ONLY: update Primary Super Admin ID/username and password (4-60 chars)
+app.post('/api/auth/admin/credentials', requireSuperAdminToken, (req: Request, res: Response) => {
   const { username, name, password } = req.body || {};
 
   if (username !== undefined && String(username).trim()) {
@@ -15824,7 +15997,7 @@ app.post('/api/auth/admin/credentials', requireAdminToken, (req: Request, res: R
 // Shared Multi-User CRM Contacts, Role Assignment & Inbox Persistence
 // ==========================================
 const CRM_STORE_PATH = path.resolve(process.cwd(), '.telepulse-crm.json');
-const ALL_ASSIGNABLE_ROLES: AuthRole[] = ['viewer', 'moderator', 'editor', 'admin'];
+const ALL_ASSIGNABLE_ROLES: AuthRole[] = ['member', 'moderator', 'editor', 'admin', 'super_admin'];
 
 interface CrmContact {
   id: string;
@@ -15924,7 +16097,7 @@ const DEFAULT_CRM_ROUTING: CrmRoutingConfig = {
   autoRouteNewContacts: true,
   autoRouteInboundMessages: true,
   lastRoundRobinIndex: 0,
-  targetRoles: ['viewer', 'moderator', 'editor', 'admin'],
+  targetRoles: ['member', 'moderator', 'editor', 'admin', 'super_admin'],
 };
 
 function loadCrmStore(): CrmStoreData {
@@ -15969,11 +16142,11 @@ let crmStore: CrmStoreData = loadCrmStore();
 function getApprovedAssignableUsers(targetRoles?: AuthRole[]): StoredAuthUser[] {
   const roleSet = new Set<AuthRole>(
     Array.isArray(targetRoles) && targetRoles.length > 0
-      ? targetRoles.filter((r) => ALL_ASSIGNABLE_ROLES.includes(r))
+      ? targetRoles.map((r) => normalizeUserRole(r)).filter((r) => ALL_ASSIGNABLE_ROLES.includes(r))
       : ALL_ASSIGNABLE_ROLES
   );
   const allApproved = [authStore.admin, ...authStore.users].filter(
-    (u) => u && u.status === 'approved' && roleSet.has(u.role)
+    (u) => u && u.status === 'approved' && roleSet.has(normalizeUserRole(u.role))
   );
   return allApproved;
 }
@@ -16233,13 +16406,38 @@ function recordIncomingCustomerMessage(params: {
 }
 
 function getScopedCrmStateForUser(user: StoredAuthUser) {
-  const isPrivileged = user.role === 'admin' || user.role === 'editor';
-  const contacts = isPrivileged
-    ? crmStore.contacts
-    : crmStore.contacts.filter((c) => c.assignedModeratorId === user.id || c.assignedToAgentId === user.id);
+  const role = normalizeUserRole(user.role);
+  const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(user as any));
 
-  // Live Chat threads are strictly accessible to Admin & Editor ONLY (never exposed to Moderator or Viewer)
-  const chats: Record<string, CrmChatMessage[]> = isPrivileged ? { ...crmStore.chats } : {};
+  let contacts: CrmContact[];
+  if (role === 'super_admin' || role === 'admin' || role === 'moderator') {
+    contacts = crmStore.contacts;
+  } else if (role === 'editor') {
+    contacts = crmStore.contacts.filter((c) => {
+      const plat = normalizeSocialChannel(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp'));
+      return (
+        c.assignedModeratorId === user.id ||
+        c.assignedToAgentId === user.id ||
+        assignedPlats.has(plat)
+      );
+    });
+  } else {
+    // Member: Live Chat & Fullscreen Chat only — sees assigned threads or unassigned live chat threads
+    contacts = crmStore.contacts.filter((c) => {
+      const hasThread = Array.isArray(crmStore.chats[c.id]) && crmStore.chats[c.id].length > 0;
+      const isMine = c.assignedModeratorId === user.id || c.assignedToAgentId === user.id;
+      const isUnassignedLiveThread = hasThread && !c.assignedModeratorId;
+      return isMine || isUnassignedLiveThread;
+    });
+  }
+
+  const allowedIds = new Set(contacts.map((c) => c.id));
+  const chats: Record<string, CrmChatMessage[]> = {};
+  for (const [cid, list] of Object.entries(crmStore.chats)) {
+    if (allowedIds.has(cid)) {
+      chats[cid] = list;
+    }
+  }
 
   return {
     initialized: crmStore.initialized,
@@ -16251,7 +16449,7 @@ function getScopedCrmStateForUser(user: StoredAuthUser) {
   };
 }
 
-// Authenticated users fetch their scoped CRM state (Live Chat threads hidden from Moderator/Viewer)
+// Authenticated users fetch their role-scoped CRM & Live Chat state
 app.get('/api/crm/state', requireAuthToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
   return res.json({
@@ -16260,8 +16458,8 @@ app.get('/api/crm/state', requireAuthToken, (req: Request, res: Response) => {
   });
 });
 
-// Unified Chat History endpoint — strictly restricted to Admin & Editor ONLY
-app.get('/api/crm/chat-history', requireTeamManagerToken, (req: Request, res: Response) => {
+// Unified Chat History endpoint — Super Admin, Admin, Moderator = Yes; Editor = Permission; Member = No
+app.get('/api/crm/chat-history', requireChatHistoryToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
   const scoped = getScopedCrmStateForUser(authUser);
   const userDir = new Map(scoped.assigneeDirectory.map((u) => [u.id, u]));
@@ -16335,8 +16533,8 @@ app.get('/api/crm/chat-history', requireTeamManagerToken, (req: Request, res: Re
   });
 });
 
-// Admin ONLY: Delete selected messages or entire Live Chat History
-app.delete('/api/crm/chat-history', requireAdminToken, (req: Request, res: Response) => {
+// Super Admin & Admin ONLY: Delete selected messages or entire Live Chat History
+app.delete('/api/crm/chat-history', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const clearAll = req.body?.all === true || req.query?.all === 'true';
   const ids = Array.isArray(req.body?.ids) ? new Set<string>(req.body.ids.map(String)) : null;
 
@@ -16368,8 +16566,8 @@ app.delete('/api/crm/chat-history', requireAdminToken, (req: Request, res: Respo
   return res.json({ success: true, removedCount, chats: crmStore.chats });
 });
 
-// Activity & Audit Logs API (Admin can delete selected or clear entire history)
-app.get('/api/audit-logs', requireAuthToken, (_req: Request, res: Response) => {
+// Activity & Audit Logs API (Website Settings: Super Admin = Full, Admin = Limited view only)
+app.get('/api/audit-logs', requireAdminOrSuperAdminToken, (_req: Request, res: Response) => {
   return res.json({
     success: true,
     logs: (crmStore.auditLogs || []).slice(0, 500),
@@ -16397,7 +16595,7 @@ app.post('/api/audit-logs', requireAuthToken, (req: Request, res: Response) => {
   return res.json({ success: true, log: entry });
 });
 
-app.delete('/api/audit-logs', requireAdminToken, (req: Request, res: Response) => {
+app.delete('/api/audit-logs', requireSuperAdminToken, (req: Request, res: Response) => {
   const clearAll = req.body?.all === true || req.query?.all === 'true';
   const ids = Array.isArray(req.body?.ids) ? new Set<string>(req.body.ids.map(String)) : null;
   const current = crmStore.auditLogs || [];
@@ -16423,8 +16621,8 @@ app.delete('/api/audit-logs', requireAdminToken, (req: Request, res: Response) =
   return res.json({ success: true, removedCount, logs: crmStore.auditLogs });
 });
 
-// Admin & Editor only: seed server CRM store once if not initialized and not explicitly cleared
-app.post('/api/crm/bootstrap', requireTeamManagerToken, (req: Request, res: Response) => {
+// Operational roles (Super Admin, Admin, Editor, Moderator): seed server CRM store once if not initialized
+app.post('/api/crm/bootstrap', requireOperationsToken, (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   if (!crmStore.initialized && !crmStore.contactsExplicitlyCleared) {
     const incomingContacts = Array.isArray(req.body?.contacts) ? req.body.contacts : [];
@@ -16448,13 +16646,33 @@ app.post('/api/crm/bootstrap', requireTeamManagerToken, (req: Request, res: Resp
   });
 });
 
-// Admin & Editor only: sync full contact list from UI mutations (add, update, import, single delete)
-app.put('/api/crm/contacts', requireTeamManagerToken, (req: Request, res: Response) => {
+// Operational roles (Super Admin, Admin, Editor, Moderator): sync contacts safely without clobbering out-of-scope records
+app.put('/api/crm/contacts', requireOperationsToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
   const incomingContacts = Array.isArray(req.body?.contacts) ? req.body.contacts : null;
   if (!incomingContacts) {
     return res.status(400).json({ success: false, error: 'contacts array is required.' });
   }
-  crmStore.contacts = incomingContacts;
+
+  if (actorRole === 'editor') {
+    const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(actorUser as any));
+    const inScope = (c: CrmContact) => {
+      const plat = normalizeSocialChannel(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp'));
+      return (
+        c.assignedModeratorId === actorUser.id ||
+        c.assignedToAgentId === actorUser.id ||
+        assignedPlats.has(plat)
+      );
+    };
+    const preservedOutOfScope = crmStore.contacts.filter((c) => !inScope(c));
+    const outIds = new Set(preservedOutOfScope.map((c) => c.id));
+    const cleanedIncoming = incomingContacts.filter((c: CrmContact) => !outIds.has(c.id));
+    crmStore.contacts = [...cleanedIncoming, ...preservedOutOfScope];
+  } else {
+    crmStore.contacts = incomingContacts;
+  }
+
   crmStore.initialized = true;
   if (incomingContacts.length > 0) {
     crmStore.contactsExplicitlyCleared = false;
@@ -16464,8 +16682,8 @@ app.put('/api/crm/contacts', requireTeamManagerToken, (req: Request, res: Respon
   return res.json({ success: true, count: crmStore.contacts.length });
 });
 
-// Admin & Editor only: update routing config
-app.put('/api/crm/routing', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin: update routing config
+app.put('/api/crm/routing', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const updates = req.body?.moderatorRouting || req.body || {};
   crmStore.moderatorRouting = {
     ...crmStore.moderatorRouting,
@@ -16476,8 +16694,11 @@ app.put('/api/crm/routing', requireTeamManagerToken, (req: Request, res: Respons
   return res.json({ success: true, moderatorRouting: crmStore.moderatorRouting });
 });
 
-// Admin & Editor only: one-click Opt-In All / Opt-Out All
-app.post('/api/crm/contacts/bulk-opt', requireTeamManagerToken, (req: Request, res: Response) => {
+// Operational roles (Super Admin, Admin, Editor, Moderator): Opt-In / Opt-Out
+app.post('/api/crm/contacts/bulk-opt', requireOperationsToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
+  const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(actorUser as any));
   const { optInStatus, contactIds } = req.body || {};
   if (optInStatus !== 'explicit_opt_in' && optInStatus !== 'opted_out') {
     return res.status(400).json({
@@ -16492,6 +16713,14 @@ app.post('/api/crm/contacts/bulk-opt', requireTeamManagerToken, (req: Request, r
 
   crmStore.contacts = crmStore.contacts.map((c) => {
     if (idSet && !idSet.has(c.id)) return c;
+    if (actorRole === 'editor') {
+      const plat = normalizeSocialChannel(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp'));
+      const allowed =
+        c.assignedModeratorId === actorUser.id ||
+        c.assignedToAgentId === actorUser.id ||
+        assignedPlats.has(plat);
+      if (!allowed) return c;
+    }
     updatedCount += 1;
     if (optInStatus === 'explicit_opt_in') {
       return {
@@ -16506,7 +16735,7 @@ app.post('/api/crm/contacts/bulk-opt', requireTeamManagerToken, (req: Request, r
       ...c,
       optInStatus: 'opted_out',
       optOutTimestamp: nowIso,
-      optOutReason: 'Bulk Opt-Out by Team Manager',
+      optOutReason: 'Bulk Opt-Out by Operations Manager',
     };
   });
 
@@ -16515,12 +16744,12 @@ app.post('/api/crm/contacts/bulk-opt', requireTeamManagerToken, (req: Request, r
   return res.json({
     success: true,
     updatedCount,
-    contacts: crmStore.contacts,
+    contacts: getScopedCrmStateForUser(actorUser).contacts,
   });
 });
 
-// Admin & Editor only: Delete All processed contacts
-app.delete('/api/crm/contacts/all', requireTeamManagerToken, (_req: Request, res: Response) => {
+// Super Admin & Admin ONLY: Delete All processed contacts
+app.delete('/api/crm/contacts/all', requireAdminOrSuperAdminToken, (_req: Request, res: Response) => {
   const removedCount = crmStore.contacts.length;
   crmStore.contacts = [];
   crmStore.chats = {};
@@ -16535,13 +16764,13 @@ app.delete('/api/crm/contacts/all', requireTeamManagerToken, (_req: Request, res
   });
 });
 
-// Strictly Admin & Editor ONLY: Assign single/batch contacts or distribute across Viewer, Moderator, Editor & Admin roles
-app.post('/api/crm/contacts/assign', requireTeamManagerToken, (req: Request, res: Response) => {
+// Super Admin & Admin ONLY: Assign single/batch contacts or distribute across roles
+app.post('/api/crm/contacts/assign', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
   const { scope, contactId, contactIds, targetUserId, targetRoles } = req.body || {};
 
   if (scope === 'distribute') {
     const requestedRoles: AuthRole[] = Array.isArray(targetRoles) && targetRoles.length > 0
-      ? targetRoles.filter((r: any) => ALL_ASSIGNABLE_ROLES.includes(r))
+      ? targetRoles.map((r: any) => normalizeUserRole(r)).filter((r: AuthRole) => ALL_ASSIGNABLE_ROLES.includes(r))
       : ALL_ASSIGNABLE_ROLES;
     const pool = getApprovedAssignableUsers(requestedRoles);
     if (pool.length === 0) {
@@ -16613,9 +16842,10 @@ app.post('/api/crm/contacts/assign', requireTeamManagerToken, (req: Request, res
   });
 });
 
-// Start or open a real-time chat directly — strictly Admin & Editor ONLY
-app.post('/api/crm/contacts/start-chat', requireTeamManagerToken, async (req: Request, res: Response) => {
+// Start or open a real-time chat directly — All 5 Live Chat roles (Super Admin, Admin, Editor, Moderator, Member)
+app.post('/api/crm/contacts/start-chat', requireAuthToken, async (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(authUser.role);
   const { target, name, defaultCountryCode, sessionId, platform } = req.body || {};
   let rawTarget = String(target || '').trim();
   if (!rawTarget) {
@@ -16681,7 +16911,7 @@ app.post('/api/crm/contacts/start-chat', requireTeamManagerToken, async (req: Re
   });
 
   if (existing) {
-    const isPrivileged = authUser.role === 'admin' || authUser.role === 'editor';
+    const isPrivileged = actorRole === 'super_admin' || actorRole === 'admin' || actorRole === 'moderator';
     if (
       !isPrivileged &&
       existing.assignedModeratorId &&
@@ -16748,7 +16978,7 @@ app.post('/api/crm/contacts/start-chat', requireTeamManagerToken, async (req: Re
     googleContactSynced: false,
     assignedToAgentId: authUser.id,
     assignedModeratorId:
-      authUser.role === 'moderator' || authUser.role === 'viewer'
+      actorRole === 'moderator' || actorRole === 'member'
         ? authUser.id
         : crmStore.moderatorRouting.defaultModeratorId || authUser.id,
     initialSessionId: sessionId ? String(sessionId) : undefined,
@@ -16772,14 +17002,16 @@ app.post('/api/crm/contacts/start-chat', requireTeamManagerToken, async (req: Re
   return res.json({ success: true, contact: newContact, existed: false });
 });
 
-// Mark incoming messages read/unread — strictly Admin & Editor ONLY
-app.post('/api/crm/chats/:contactId/read', requireTeamManagerToken, (req: Request, res: Response) => {
+// Mark incoming messages read/unread — All 5 Live Chat roles
+app.post('/api/crm/chats/:contactId/read', requireAuthToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(authUser.role);
   const { contactId } = req.params;
   const contact = crmStore.contacts.find((c) => c.id === contactId);
   if (!contact) return res.status(404).json({ success: false, error: 'Contact not found.' });
   if (
-    (authUser.role === 'moderator' || authUser.role === 'viewer') &&
+    actorRole === 'member' &&
+    contact.assignedModeratorId &&
     contact.assignedModeratorId !== authUser.id &&
     contact.assignedToAgentId !== authUser.id
   ) {
@@ -18052,19 +18284,35 @@ async function testOmnichannelConnection(
 
 app.get('/api/omnichannel/state', requireAuthToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
-  const isPrivileged = authUser.role === 'admin' || authUser.role === 'editor';
+  const actorRole = normalizeUserRole(authUser.role);
+  if (actorRole === 'member') {
+    return res.json({ success: true, connections: [], dispatches: [] });
+  }
+  const intAccess = getPlatformIntegrationAccess(authUser);
+  const isPrivileged = intAccess === 'full' || intAccess === 'rules';
+  const visibleConnections =
+    actorRole === 'editor'
+      ? omnichannelStore.connections.filter((c) => canUseIntegrationPlatform(authUser, c.platform))
+      : omnichannelStore.connections;
   return res.json({
     success: true,
-    connections: omnichannelStore.connections.map((c) => sanitizeOmnichannelConnection(c, isPrivileged)),
+    connections: visibleConnections.map((c) => sanitizeOmnichannelConnection(c, isPrivileged || actorRole === 'editor')),
     dispatches: omnichannelStore.dispatches.slice(0, 30),
   });
 });
 
-app.post('/api/omnichannel/connections', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { platform, label, status, deliveryMode, credentials, dailyLimit } = req.body || {};
   const cleanPlatform = String(platform || '').toLowerCase();
   if (!isOmnichannelPlatform(cleanPlatform)) {
     return res.status(400).json({ success: false, error: 'Unsupported platform specified.' });
+  }
+  if (!canUseIntegrationPlatform(actorUser, cleanPlatform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: ${cleanPlatform.toUpperCase()} integration is not assigned to your Editor account.`,
+    });
   }
   const isDirectEmailPlatform = cleanPlatform === 'messenger' || cleanPlatform === 'tiktok' || cleanPlatform === 'snapchat';
   const rawCreds: Record<string, string> = {};
@@ -18163,13 +18411,20 @@ app.post('/api/omnichannel/connections', requireTeamManagerToken, async (req: Re
   });
 });
 
-app.patch('/api/omnichannel/connections/:id', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.patch('/api/omnichannel/connections/:id', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
   const idx = omnichannelStore.connections.findIndex((c) => c.id === id);
   if (idx < 0) {
     return res.status(404).json({ success: false, error: 'Connection not found.' });
   }
   const prev = omnichannelStore.connections[idx];
+  if (!canUseIntegrationPlatform(actorUser, prev.platform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: ${prev.platform.toUpperCase()} integration is not assigned to your Editor account.`,
+    });
+  }
   const isDirectEmailPlatform = prev.platform === 'messenger' || prev.platform === 'tiktok' || prev.platform === 'snapchat';
   const { label, status, deliveryMode, credentials, dailyLimit } = req.body || {};
   const mergedCreds: Record<string, string> = { ...prev.credentials };
@@ -18259,19 +18514,27 @@ app.patch('/api/omnichannel/connections/:id', requireTeamManagerToken, async (re
   });
 });
 
-app.delete('/api/omnichannel/connections/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/omnichannel/connections/:id', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
-  const before = omnichannelStore.connections.length;
-  omnichannelStore.connections = omnichannelStore.connections.filter((c) => c.id !== id);
-  if (omnichannelStore.connections.length === before) {
+  const target = omnichannelStore.connections.find((c) => c.id === id);
+  if (!target) {
     return res.status(404).json({ success: false, error: 'Connection not found.' });
   }
+  if (!canUseIntegrationPlatform(actorUser, target.platform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: ${target.platform.toUpperCase()} integration is not assigned to your Editor account.`,
+    });
+  }
+  omnichannelStore.connections = omnichannelStore.connections.filter((c) => c.id !== id);
   saveOmnichannelStore();
   broadcastEvent('omnichannel:sync', { reason: 'connection_deleted', ts: Date.now() });
   return res.json({ success: true });
 });
 
-app.post('/api/omnichannel/connections/bulk-action', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { ids, action } = req.body || {};
   if (!Array.isArray(ids) || ids.length === 0) {
     return res.status(400).json({ success: false, error: 'Select at least one account.' });
@@ -18281,13 +18544,15 @@ app.post('/api/omnichannel/connections/bulk-action', requireTeamManagerToken, (r
 
   if (action === 'delete') {
     const before = omnichannelStore.connections.length;
-    omnichannelStore.connections = omnichannelStore.connections.filter((c) => !idSet.has(c.id));
+    omnichannelStore.connections = omnichannelStore.connections.filter(
+      (c) => !(idSet.has(c.id) && canUseIntegrationPlatform(actorUser, c.platform))
+    );
     affected = before - omnichannelStore.connections.length;
   } else if (action === 'activate' || action === 'deactivate') {
     const nextStatus = action === 'activate' ? 'active' : 'inactive';
     const nowIso = new Date().toISOString();
     omnichannelStore.connections = omnichannelStore.connections.map((c) => {
-      if (!idSet.has(c.id)) return c;
+      if (!idSet.has(c.id) || !canUseIntegrationPlatform(actorUser, c.platform)) return c;
       affected += 1;
       return {
         ...c,
@@ -18302,18 +18567,29 @@ app.post('/api/omnichannel/connections/bulk-action', requireTeamManagerToken, (r
 
   saveOmnichannelStore();
   broadcastEvent('omnichannel:sync', { reason: `connection_bulk_${action}`, ts: Date.now() });
+  const visibleConnections =
+    normalizeUserRole(actorUser.role) === 'editor'
+      ? omnichannelStore.connections.filter((c) => canUseIntegrationPlatform(actorUser, c.platform))
+      : omnichannelStore.connections;
   return res.json({
     success: true,
     affected,
-    connections: omnichannelStore.connections.map((c) => sanitizeOmnichannelConnection(c, true)),
+    connections: visibleConnections.map((c) => sanitizeOmnichannelConnection(c, true)),
   });
 });
 
-app.post('/api/omnichannel/connections/:id/reconnect', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections/:id/reconnect', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
   const conn = omnichannelStore.connections.find((c) => c.id === id);
   if (!conn) {
     return res.status(404).json({ success: false, error: 'Connection not found.' });
+  }
+  if (!canUseIntegrationPlatform(actorUser, conn.platform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: ${conn.platform.toUpperCase()} integration is not assigned to your Editor account.`,
+    });
   }
   const result = await testOmnichannelConnection(conn);
   const nowIso = new Date().toISOString();
@@ -18331,11 +18607,18 @@ app.post('/api/omnichannel/connections/:id/reconnect', requireTeamManagerToken, 
   });
 });
 
-app.post('/api/omnichannel/connections/:id/test', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections/:id/test', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
   const { id } = req.params;
   const conn = omnichannelStore.connections.find((c) => c.id === id);
   if (!conn) {
     return res.status(404).json({ success: false, error: 'Connection not found.' });
+  }
+  if (!canUseIntegrationPlatform(actorUser, conn.platform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: ${conn.platform.toUpperCase()} integration is not assigned to your Editor account.`,
+    });
   }
   const result = await testOmnichannelConnection(conn);
   conn.lastTestedAt = new Date().toISOString();
@@ -18352,13 +18635,15 @@ app.post('/api/omnichannel/connections/:id/test', requireTeamManagerToken, async
 });
 
 // Verify live status across all connected omnichannel accounts
-app.post('/api/omnichannel/connections/verify-all', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections/verify-all', requireIntegrationManagerToken, async (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
-  const isPrivileged = authUser.role === 'admin' || authUser.role === 'editor';
+  const actorRole = normalizeUserRole(authUser.role);
+  const isPrivileged = actorRole === 'super_admin' || actorRole === 'admin' || actorRole === 'editor';
   const nowIso = new Date().toISOString();
+  const targetConns = omnichannelStore.connections.filter((c) => canUseIntegrationPlatform(authUser, c.platform));
 
   await Promise.all(
-    omnichannelStore.connections.map(async (conn) => {
+    targetConns.map(async (conn) => {
       if (conn.status === 'inactive') {
         conn.lastTestedAt = nowIso;
         conn.lastTestOk = false;
@@ -18377,8 +18662,8 @@ app.post('/api/omnichannel/connections/verify-all', requireAuthToken, async (req
   broadcastEvent('omnichannel:sync', { reason: 'connections_verified_all', ts: Date.now() });
   return res.json({
     success: true,
-    checkedCount: omnichannelStore.connections.length,
-    connections: omnichannelStore.connections.map((c) => sanitizeOmnichannelConnection(c, isPrivileged)),
+    checkedCount: targetConns.length,
+    connections: targetConns.map((c) => sanitizeOmnichannelConnection(c, isPrivileged)),
   });
 });
 
@@ -18530,12 +18815,19 @@ app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/omnichannel/dispatch', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
   const { platform, contactIds, connectionIds, messageText, markActiveOnSuccess } = req.body || {};
   const cleanPlatform = String(platform || '').toLowerCase();
   if (!isOmnichannelPlatform(cleanPlatform)) {
     return res.status(400).json({ success: false, error: 'Valid omnichannel platform is required.' });
+  }
+  if (actorRole === 'editor' && !canUseIntegrationPlatform(actorUser, cleanPlatform)) {
+    return res.status(403).json({
+      success: false,
+      error: `Forbidden: Broadcast via ${cleanPlatform.toUpperCase()} is not assigned to your Editor account.`,
+    });
   }
   const safeTemplate = String(messageText || '').trim();
   if (!safeTemplate) {
@@ -18559,12 +18851,19 @@ app.post('/api/omnichannel/dispatch', requireAuthToken, async (req: Request, res
     });
   }
 
-  const isPrivileged = actorUser.role === 'admin' || actorUser.role === 'editor';
+  const isPrivileged = actorRole === 'super_admin' || actorRole === 'admin' || actorRole === 'moderator';
   const idSet = new Set<string>(contactIds.map(String));
   const targetContacts = crmStore.contacts.filter((c) => {
     if (!idSet.has(c.id)) return false;
-    if (!isPrivileged && c.assignedModeratorId !== actorUser.id && c.assignedToAgentId !== actorUser.id) return false;
-    return true;
+    if (isPrivileged) return true;
+    if (actorRole === 'editor') {
+      return (
+        c.assignedModeratorId === actorUser.id ||
+        c.assignedToAgentId === actorUser.id ||
+        canUseIntegrationPlatform(actorUser, c.platform || 'telegram')
+      );
+    }
+    return false;
   });
 
   if (targetContacts.length === 0) {
@@ -18761,10 +19060,15 @@ app.post('/api/omnichannel/dispatch', requireAuthToken, async (req: Request, res
   broadcastEvent('crm:sync', { reason: 'omnichannel_dispatch', platform: cleanPlatform, ts: Date.now() });
   broadcastEvent('omnichannel:sync', { reason: 'dispatch_completed', ts: Date.now() });
 
+  const showCreds = actorRole === 'super_admin' || actorRole === 'admin';
+  const visibleConns =
+    actorRole === 'editor'
+      ? omnichannelStore.connections.filter((c) => canUseIntegrationPlatform(actorUser, c.platform))
+      : omnichannelStore.connections;
   return res.json({
     success: true,
     dispatch: dispatchRecord,
-    connections: omnichannelStore.connections.map((c) => sanitizeOmnichannelConnection(c, isPrivileged)),
+    connections: visibleConns.map((c) => sanitizeOmnichannelConnection(c, showCreds || actorRole === 'editor')),
     ...getScopedCrmStateForUser(actorUser),
   });
 });
@@ -19513,7 +19817,7 @@ function formatCookieHeader(jar: Record<string, string>): string {
     .join('; ');
 }
 
-app.get('/api/omnichannel/textnow/proxy-nodes', requireAuthToken, async (_req: Request, res: Response) => {
+app.get('/api/omnichannel/textnow/proxy-nodes', requireIntegrationManagerToken, async (_req: Request, res: Response) => {
   let pool = getCachedProxyPool();
   const latestCheck = pool.reduce((max, n) => {
     const ts = n.lastCheckedAt ? Date.parse(n.lastCheckedAt) : 0;
@@ -19537,7 +19841,7 @@ app.get('/api/omnichannel/textnow/proxy-nodes', requireAuthToken, async (_req: R
   });
 });
 
-app.post('/api/omnichannel/textnow/refresh-proxies', requireTeamManagerToken, async (_req: Request, res: Response) => {
+app.post('/api/omnichannel/textnow/refresh-proxies', requireGlobalIntegrationRuleToken, async (_req: Request, res: Response) => {
   const pool = await refreshLiveUsCaProxyPool();
   return res.json({
     success: true,
@@ -19546,7 +19850,7 @@ app.post('/api/omnichannel/textnow/refresh-proxies', requireTeamManagerToken, as
   });
 });
 
-app.post('/api/omnichannel/textnow/proxy-nodes', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/textnow/proxy-nodes', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const { proxyUrl, label, region } = req.body || {};
   const raw = String(proxyUrl || '').trim();
   if (!raw) {
@@ -19591,7 +19895,7 @@ app.post('/api/omnichannel/textnow/proxy-nodes', requireTeamManagerToken, async 
   });
 });
 
-app.delete('/api/omnichannel/textnow/proxy-nodes/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/omnichannel/textnow/proxy-nodes/:id', requireGlobalIntegrationRuleToken, (req: Request, res: Response) => {
   const id = String(req.params.id || '').trim();
   const pool = getCachedProxyPool();
   const next = pool.filter((n) => n.id !== id);
@@ -19697,9 +20001,12 @@ async function resolveTextNowSessionProfile(
   return { username: resolvedUsername, phoneNumber, csrfToken };
 }
 
-app.post('/api/omnichannel/textnow/login-fetch-session', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/textnow/login-fetch-session', requireIntegrationManagerToken, async (req: Request, res: Response) => {
   prunePendingTextNowLogins();
   const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'textnow')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: TextNow integration is not assigned to your Editor account.' });
+  }
   const {
     emailOrUsername,
     password,
@@ -20141,7 +20448,11 @@ app.post('/api/omnichannel/textnow/login-fetch-session', requireTeamManagerToken
   }
 });
 
-app.post('/api/omnichannel/textnow/test-sms', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/textnow/test-sms', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'textnow')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: TextNow integration is not assigned to your Editor account.' });
+  }
   const { connectionId, toPhone, messageText } = req.body || {};
   const cleanId = String(connectionId || '').trim();
   const cleanText = String(messageText || '').trim();
@@ -20229,7 +20540,11 @@ app.post('/api/omnichannel/textnow/test-sms', requireTeamManagerToken, async (re
   });
 });
 
-app.post('/api/omnichannel/textnow/create-account', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/textnow/create-account', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'textnow')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: TextNow integration is not assigned to your Editor account.' });
+  }
   const {
     email,
     password,
@@ -20671,7 +20986,11 @@ app.post('/api/omnichannel/textnow/create-account', requireTeamManagerToken, asy
 // ==========================================
 // Google Voice 1-Click Account Creation (Auto US/Canada Proxy)
 // ==========================================
-app.post('/api/omnichannel/google-voice/create-account', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/google-voice/create-account', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'google_voice')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Google Voice integration is not assigned to your Editor account.' });
+  }
   const {
     email,
     password,
@@ -20834,7 +21153,11 @@ app.post('/api/omnichannel/google-voice/create-account', requireTeamManagerToken
 // ==========================================
 // Instagram Credential Login & Bulk Messaging Setup
 // ==========================================
-app.post('/api/omnichannel/instagram/login', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/omnichannel/instagram/login', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  if (!canUseIntegrationPlatform(actorUser, 'instagram')) {
+    return res.status(403).json({ success: false, error: 'Forbidden: Instagram integration is not assigned to your Editor account.' });
+  }
   const {
     username,
     email,
@@ -21128,8 +21451,9 @@ function parseMultiPlatformHintsFromText(
   return results;
 }
 
-app.post('/api/filtering/extract-contacts', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/filtering/extract-contacts', requireOperationsToken, async (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
   const {
     platforms,
     rawText = '',
@@ -21140,9 +21464,19 @@ app.post('/api/filtering/extract-contacts', requireAuthToken, async (req: Reques
     sessionId,
   } = req.body || {};
 
-  const requestedPlatforms: string[] = Array.isArray(platforms) && platforms.length > 0
+  const rawRequested: string[] = Array.isArray(platforms) && platforms.length > 0
     ? platforms.map((p: unknown) => String(p).toLowerCase()).filter((p: string) => (ALL_EIGHT_PLATFORMS as readonly string[]).includes(p))
     : [...ALL_EIGHT_PLATFORMS];
+  const requestedPlatforms: string[] =
+    actorRole === 'editor'
+      ? rawRequested.filter((p) => canUseIntegrationPlatform(actorUser, p))
+      : rawRequested;
+  if (actorRole === 'editor' && requestedPlatforms.length === 0) {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: None of the requested platforms are assigned to your Editor account.',
+    });
+  }
 
   const platformSet = new Set(requestedPlatforms);
   const extracted: Array<{
@@ -21205,8 +21539,19 @@ app.post('/api/filtering/extract-contacts', requireAuthToken, async (req: Reques
 
   // 3. Pull existing contacts from CRM Directory across selected platforms
   if (includeCrm) {
-    const isPrivileged = actorUser.role === 'admin' || actorUser.role === 'editor';
-    const visibleContacts = crmStore.contacts.filter((c) => !c.isArchived && (isPrivileged || c.assignedModeratorId === actorUser.id));
+    const isPrivileged = actorRole === 'super_admin' || actorRole === 'admin' || actorRole === 'moderator';
+    const visibleContacts = crmStore.contacts.filter((c) => {
+      if (c.isArchived) return false;
+      if (isPrivileged) return true;
+      if (actorRole === 'editor') {
+        return (
+          c.assignedModeratorId === actorUser.id ||
+          c.assignedToAgentId === actorUser.id ||
+          canUseIntegrationPlatform(actorUser, c.platform || 'telegram')
+        );
+      }
+      return false;
+    });
     for (const c of visibleContacts) {
       const cPlat = String(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp')).toLowerCase();
       const targetPlats = platformSet.has(cPlat) ? [cPlat] : [];
@@ -22509,14 +22854,17 @@ function requireMapsOperatorToken(req: Request, res: Response, next: NextFunctio
   if (!user) {
     return res.status(401).json({ success: false, error: 'Authentication required.' });
   }
-  if (user.role === 'viewer') {
-    return res.status(403).json({ success: false, error: 'Viewers cannot modify Google Maps API connections.' });
+  if (getPlatformIntegrationAccess(user) === 'none') {
+    return res.status(403).json({
+      success: false,
+      error: 'Forbidden: Only Super Admin, Admin, or Editor roles can modify Google Maps API connections.',
+    });
   }
   (req as any).authUser = user;
   next();
 }
 
-app.get('/api/maps/status', requireAuthToken, (_req: Request, res: Response) => {
+app.get('/api/maps/status', requireOperationsToken, (_req: Request, res: Response) => {
   return res.json(getPublicMapsConfigPayload());
 });
 
@@ -22718,7 +23066,8 @@ app.delete('/api/maps/connections/:id', requireMapsOperatorToken, (req: Request,
     return res.status(404).json({ success: false, error: 'Connection not found.' });
   }
   const target = mapsConfigStore.connections[idx];
-  if (authUser.role !== 'admin' && authUser.role !== 'editor' && target.connectedBy !== authUser.username) {
+  const actorRole = normalizeUserRole(authUser.role);
+  if (actorRole !== 'super_admin' && actorRole !== 'admin' && target.connectedBy !== authUser.username) {
     return res.status(403).json({ success: false, error: 'You can only remove connections you created.' });
   }
   mapsConfigStore.connections.splice(idx, 1);
@@ -22835,8 +23184,9 @@ app.post('/api/maps/config', requireMapsOperatorToken, async (req: Request, res:
   }
 
   if (action === 'clear_maps_key') {
-    if (authUser.role !== 'admin' && authUser.role !== 'editor') {
-      return res.status(403).json({ success: false, error: 'Admin or Editor role required to remove global API keys.' });
+    const actorRole = normalizeUserRole(authUser.role);
+    if (actorRole !== 'super_admin' && actorRole !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Super Admin or Admin role required to remove global API keys.' });
     }
     delete mapsConfigStore.customMapsApiKey;
     mapsConfigStore.connections = mapsConfigStore.connections.filter((c) => c.provider !== 'custom_api_key');
@@ -22938,8 +23288,9 @@ app.post('/api/maps/config', requireMapsOperatorToken, async (req: Request, res:
   }
 
   if (action === 'clear_alternative') {
-    if (authUser.role !== 'admin' && authUser.role !== 'editor') {
-      return res.status(403).json({ success: false, error: 'Admin or Editor role required.' });
+    const actorRole = normalizeUserRole(authUser.role);
+    if (actorRole !== 'super_admin' && actorRole !== 'admin') {
+      return res.status(403).json({ success: false, error: 'Super Admin or Admin role required.' });
     }
     const target = String(req.body?.target || 'all');
     if (target === 'gmail' || target === 'all') {
@@ -22966,7 +23317,7 @@ app.post('/api/maps/config', requireMapsOperatorToken, async (req: Request, res:
   return res.status(400).json({ success: false, error: 'Unsupported Maps configuration action.' });
 });
 
-app.post('/api/maps/extract-contacts', requireAuthToken, async (req: Request, res: Response) => {
+app.post('/api/maps/extract-contacts', requireOperationsToken, async (req: Request, res: Response) => {
   const {
     query,
     location = '',
@@ -23779,7 +24130,7 @@ async function refreshGlobalProxyPool(): Promise<GlobalProxyNode[]> {
   return globalProxyRefreshPromise;
 }
 
-app.get('/api/proxies/pool', requireAuthToken, async (_req: Request, res: Response) => {
+app.get('/api/proxies/pool', requireIntegrationManagerToken, async (_req: Request, res: Response) => {
   return res.json({
     success: true,
     nodes: globalProxyStore.nodes.map(sanitizeGlobalProxyNodeForClient),
@@ -23789,7 +24140,7 @@ app.get('/api/proxies/pool', requireAuthToken, async (_req: Request, res: Respon
   });
 });
 
-app.post('/api/proxies/refresh', requireTeamManagerToken, async (_req: Request, res: Response) => {
+app.post('/api/proxies/refresh', requireGlobalIntegrationRuleToken, async (_req: Request, res: Response) => {
   const nodes = await refreshGlobalProxyPool();
   broadcastEvent('proxy:updated', { reason: 'pool_refreshed', ts: Date.now() });
   return res.json({
@@ -23801,7 +24152,7 @@ app.post('/api/proxies/refresh', requireTeamManagerToken, async (_req: Request, 
   });
 });
 
-app.post('/api/proxies/manual', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/proxies/manual', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const {
     proxyUrl,
     protocol,
@@ -23910,7 +24261,7 @@ app.post('/api/proxies/manual', requireTeamManagerToken, async (req: Request, re
   });
 });
 
-app.post('/api/proxies/:id/test', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/proxies/:id/test', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const id = String(req.params.id || '').trim();
   const idx = globalProxyStore.nodes.findIndex((n) => n.id === id);
   if (idx < 0) {
@@ -23935,7 +24286,7 @@ app.post('/api/proxies/:id/test', requireTeamManagerToken, async (req: Request, 
   });
 });
 
-app.delete('/api/proxies/:id', requireTeamManagerToken, (req: Request, res: Response) => {
+app.delete('/api/proxies/:id', requireGlobalIntegrationRuleToken, (req: Request, res: Response) => {
   const id = String(req.params.id || '').trim();
   globalProxyStore.nodes = globalProxyStore.nodes.filter((n) => n.id !== id);
   if (globalProxyStore.routing.globalProxyId === id) {
@@ -23958,7 +24309,7 @@ app.delete('/api/proxies/:id', requireTeamManagerToken, (req: Request, res: Resp
   });
 });
 
-app.put('/api/proxies/routing', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.put('/api/proxies/routing', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const { globalMode, globalProxyId, globalManualProxyUrl, moduleOverrides } = req.body || {};
   const nextRouting: ProxyRoutingConfig = {
     globalMode: ['direct', 'pool_auto', 'selected_node', 'manual'].includes(globalMode)
@@ -24018,7 +24369,7 @@ app.put('/api/proxies/routing', requireTeamManagerToken, async (req: Request, re
   });
 });
 
-app.post('/api/proxies/test-outbound', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/proxies/test-outbound', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const { moduleKey, proxyId, manualProxyUrl } = req.body || {};
   let effectiveUrl: string | undefined;
   if (manualProxyUrl) {
@@ -24792,8 +25143,8 @@ function extractInboundEventsFromWebhookPayload(
 // Live Chat Channel Status + Manual Sync across Connected Platforms
 app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Response) => {
   const origin = getBaseOrigin(req);
-  const role = ((req as any).authUser?.role as string | undefined) || 'operator';
-  const revealWebhookToken = role === 'admin' || role === 'editor';
+  const role = normalizeUserRole(((req as any).authUser?.role as string | undefined) || 'member');
+  const revealWebhookToken = role === 'super_admin' || role === 'admin';
   const telegramMtprotoActive = multiStore.userbots.filter((u) => u.isConnected && u.healthStatus === 'active');
   const telegramTelethonActive = telethonStore.sessions.filter((s) => s.isConnected);
   const telegramBotActive = getActiveBotSlotsForConsent();
@@ -24850,7 +25201,7 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
   });
 });
 
-app.post('/api/inbox/sync-live', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Response) => {
   let botUpdatesCount = 0;
   let mtprotoMessagesCount = 0;
   let textnowMessagesCount = 0;
@@ -25331,16 +25682,17 @@ app.post('/api/webhooks/module/:slug', async (req: Request, res: Response) => {
 });
 
 // Registry Management Endpoints
-app.get('/api/webhooks/registry', requireAuthToken, (req: Request, res: Response) => {
+app.get('/api/webhooks/registry', requireIntegrationManagerToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
-  const reveal = authUser.role === 'admin' || authUser.role === 'editor';
+  const actorRole = normalizeUserRole(authUser.role);
+  const reveal = actorRole === 'super_admin' || actorRole === 'admin';
   return res.json({
     success: true,
     modules: moduleWebhooksRegistry.map((e) => sanitizeModuleWebhookForClient(e, req, reveal)),
   });
 });
 
-app.patch('/api/webhooks/registry/:slug', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.patch('/api/webhooks/registry/:slug', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const slug = String(req.params.slug || '').trim().toLowerCase();
   const entry = moduleWebhooksRegistry.find((m) => m.slug === slug);
   if (!entry) return res.status(404).json({ success: false, error: 'Module webhook not found.' });
@@ -25375,7 +25727,7 @@ app.patch('/api/webhooks/registry/:slug', requireTeamManagerToken, async (req: R
   });
 });
 
-app.post('/api/webhooks/registry/:slug/regenerate-token', requireTeamManagerToken, (req: Request, res: Response) => {
+app.post('/api/webhooks/registry/:slug/regenerate-token', requireGlobalIntegrationRuleToken, (req: Request, res: Response) => {
   const slug = String(req.params.slug || '').trim().toLowerCase();
   const entry = moduleWebhooksRegistry.find((m) => m.slug === slug);
   if (!entry) return res.status(404).json({ success: false, error: 'Module webhook not found.' });
@@ -25399,7 +25751,7 @@ app.post('/api/webhooks/registry/:slug/regenerate-token', requireTeamManagerToke
   });
 });
 
-app.post('/api/webhooks/registry/:slug/test-callback', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/webhooks/registry/:slug/test-callback', requireGlobalIntegrationRuleToken, async (req: Request, res: Response) => {
   const slug = String(req.params.slug || '').trim().toLowerCase();
   const entry = moduleWebhooksRegistry.find((m) => m.slug === slug);
   if (!entry) return res.status(404).json({ success: false, error: 'Module webhook not found.' });
@@ -25438,7 +25790,7 @@ app.post('/api/webhooks/registry/:slug/test-callback', requireTeamManagerToken, 
 
 
 // Real WordPress / WooCommerce REST API Connection Verifier
-app.post('/api/wordpress/test', requireTeamManagerToken, async (req: Request, res: Response) => {
+app.post('/api/wordpress/test', requireAdminOrSuperAdminToken, async (req: Request, res: Response) => {
   const siteUrlRaw = String(req.body?.siteUrl || '').trim().replace(/\/+$/, '');
   const consumerKey = String(req.body?.consumerKey || '').trim();
   const consumerSecret = String(req.body?.consumerSecret || '').trim();

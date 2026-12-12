@@ -255,8 +255,10 @@ export async function ensureFirebaseUserProfile(user: User): Promise<void> {
     120,
     'Workspace Operator'
   );
+  const normalizedEmail = (user.email || '').toLowerCase();
   const isBootstrappedAdmin =
-    user.emailVerified && user.email?.toLowerCase() === 'hidden25soul@gmail.com';
+    Boolean(user.emailVerified) &&
+    (normalizedEmail === 'hidden25soul@gmail.com' || normalizedEmail === 'reddrim41@gmail.com');
 
   try {
     const userRef = doc(db, 'users', uid);
@@ -265,7 +267,7 @@ export async function ensureFirebaseUserProfile(user: User): Promise<void> {
       await setDoc(userRef, {
         uid,
         displayName,
-        role: isBootstrappedAdmin ? 'admin' : 'editor',
+        role: isBootstrappedAdmin ? 'super_admin' : 'member',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

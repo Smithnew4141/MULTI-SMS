@@ -1,6 +1,10 @@
-export type UserRole = 'admin' | 'moderator' | 'editor' | 'viewer';
+export type UserRole = 'super_admin' | 'admin' | 'editor' | 'moderator' | 'member';
 
 export type UserAccountStatus = 'approved' | 'suspended';
+
+export interface UserPermissions {
+  chatHistory?: boolean;
+}
 
 export interface UserAccount {
   id: string;
@@ -15,6 +19,8 @@ export interface UserAccount {
   avatar: string;
   department: string;
   assignedPort: number;
+  permissions?: UserPermissions;
+  assignedPlatforms?: MessagingPlatform[];
   createdAt?: string;
   approvedAt?: string;
   approvedBy?: string;
@@ -86,7 +92,7 @@ export interface SignupRequest {
   username: string;
   name: string;
   email: string;
-  requestedRole: 'moderator' | 'editor' | 'viewer';
+  requestedRole: 'editor' | 'moderator' | 'member';
   department: string;
   reason?: string;
   signupPlatform?: SignupPlatform;

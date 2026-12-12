@@ -20,8 +20,16 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "moderator", "editor", "viewer"],
+          "enum": ["super_admin", "admin", "editor", "moderator", "member"],
           "description": "Workspace RBAC role."
+        },
+        "permissions": {
+          "type": "object",
+          "description": "Optional granular permissions such as chatHistory for Editor."
+        },
+        "assignedPlatforms": {
+          "type": "array",
+          "description": "Optional list of platforms assigned to an Editor."
         },
         "createdAt": {
           "type": "string",
