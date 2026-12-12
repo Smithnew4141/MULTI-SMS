@@ -1,0 +1,103 @@
+{
+  "userbots": [
+    {
+      "id": "ub_primary",
+      "label": "Primary Telegram Line (+8801742302202)",
+      "phone": "+8801742302202",
+      "apiId": "33388993",
+      "apiHash": "175d4d1478204d2f4c28721de777e59f",
+      "sessionString": "1BQANOTEuMTA4LjU2LjExNgG7IZSLX1wrUAH/60XyQC54jVoGPfgjd5tbFcbk/I6NZDQIGvViPQaBmSPoel+WnZAMBdkJffzLvTmbnjxptizAAn7PghyQn8W2E46nxixVIQ14CzK56RGIyHWPn+pbkZAKBBomiOxl5tskHZh6/1ScyuRJcf/BMJoooMXk93MFQX/vIzKSSR3x5jgHo0nfKVYStsPH3YXQkfQqHSHqMMtA3YZuX16CpVArERXiB1Wfgh8N4/R5Uwfj4YpexpARIG9ZSIfQCmQty2GQPadE06YSA26dfcxUkBtkHYCvuIMXrx4tnI2MYSKCYHYOWIjARdj1nuenUTRjGGvwCQJljwQGKg==",
+      "proxy": {
+        "enabled": false,
+        "type": "socks5",
+        "host": "",
+        "port": 1080
+      },
+      "mtprotoServer": {
+        "mode": "production",
+        "dcId": 2,
+        "serverAddress": "149.154.167.50",
+        "port": 443
+      },
+      "healthStatus": "flood_wait",
+      "spambotStatus": "clean",
+      "spambotMessage": "Telegram FLOOD_WAIT_279 on bulk lookup — session paused for 281s.",
+      "lastSpambotCheckAt": "2026-12-02T13:16:10.765Z",
+      "dailyLimit": 50,
+      "messagesSentToday": 0,
+      "messagesSentTotal": 0,
+      "isConnected": true,
+      "isLiveTelegramClient": true,
+      "account": {
+        "id": "5698088988",
+        "firstName": "FFF",
+        "lastName": "(T12)",
+        "username": "dpdc41",
+        "phone": "+8801742302202",
+        "dcId": 5,
+        "isPremium": false
+      },
+      "createdAt": "2026-11-24T17:16:44.245Z",
+      "lastQuotaResetDate": "2026-12-02",
+      "floodWaitSeconds": 281,
+      "floodWaitUntil": "2026-12-02T13:21:27.306Z"
+    }
+  ],
+  "backups": [
+    {
+      "id": "bkp_1795972010173",
+      "campaignId": "cmp_test_check",
+      "campaignName": "Test Check",
+      "tag": "Backup_Data: Test Check - Pending Customers",
+      "triggeredBySessionId": "pool_exhausted",
+      "triggeredBySessionLabel": "Userbot Pool",
+      "triggeredReason": "No verified active MTProto Userbot session is available. Complete Phone OTP sign-in or connect a StringSession first.",
+      "pendingCount": 1,
+      "pendingRecipients": [
+        {
+          "contactId": "c1",
+          "name": "Test",
+          "phoneNumber": "+8801700000000",
+          "customFields": {},
+          "optInStatus": "explicit_opt_in",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-11-29T17:06:50.173Z"
+    }
+  ],
+  "apiPool": [
+    {
+      "id": "api_bot_api_1796146610342",
+      "label": "Telepulse (@telepulse55_bot)",
+      "type": "bot_api",
+      "enabled": true,
+      "status": "active",
+      "botToken": "9167735268:AAGFvpJRnfePR5DjVjYr8UtU9DQQEt19KOY",
+      "botUsername": "telepulse55_bot",
+      "dailyLimit": 50000,
+      "sentCount": 0,
+      "failedCount": 0,
+      "createdAt": "2026-12-01T17:36:50.342Z",
+      "lastQuotaResetDate": "2026-12-02"
+    },
+    {
+      "id": "api_ub_primary",
+      "label": "Primary Telegram Line (+8801742302202)",
+      "type": "mtproto",
+      "enabled": true,
+      "status": "active",
+      "apiId": "33388993",
+      "apiHash": "175d4d1478204d2f4c28721de777e59f",
+      "phone": "+8801742302202",
+      "sessionId": "ub_primary",
+      "sessionString": "1BQANOTEuMTA4LjU2LjExNgG7IZSLX1wrUAH/60XyQC54jVoGPfgjd5tbFcbk/I6NZDQIGvViPQaBmSPoel+WnZAMBdkJffzLvTmbnjxptizAAn7PghyQn8W2E46nxixVIQ14CzK56RGIyHWPn+pbkZAKBBomiOxl5tskHZh6/1ScyuRJcf/BMJoooMXk93MFQX/vIzKSSR3x5jgHo0nfKVYStsPH3YXQkfQqHSHqMMtA3YZuX16CpVArERXiB1Wfgh8N4/R5Uwfj4YpexpARIG9ZSIfQCmQty2GQPadE06YSA26dfcxUkBtkHYCvuIMXrx4tnI2MYSKCYHYOWIjARdj1nuenUTRjGGvwCQJljwQGKg==",
+      "dailyLimit": 500,
+      "sentCount": 0,
+      "failedCount": 0,
+      "createdAt": "2026-11-24T17:16:44.245Z",
+      "lastVerifiedAt": "2026-12-02T13:16:13.977Z",
+      "lastQuotaResetDate": "2026-12-02"
+    }
+  ]
+}

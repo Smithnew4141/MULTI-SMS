@@ -1,0 +1,345 @@
+{
+  "initialized": true,
+  "contactsExplicitlyCleared": false,
+  "contacts": [
+    {
+      "id": "c_wh_messenger_1796890782961_2748",
+      "name": "Messenger u1",
+      "phoneNumber": "messenger_u1",
+      "platform": "messenger",
+      "channelStatus": "active",
+      "platformConnectionLabel": "Page 123",
+      "telegramUid": "messenger_u1",
+      "hasTelegram": false,
+      "telegramStatus": "active",
+      "lastSeen": "Inbound via MESSENGER",
+      "stage": "lead",
+      "tags": [
+        "Webhook Inbound",
+        "MESSENGER"
+      ],
+      "optInStatus": "explicit_opt_in",
+      "optInDate": "2026-12-10",
+      "optInSource": "MESSENGER Webhook",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "isArchived": false,
+      "createdAt": "2026-12-10T08:19:42.960Z"
+    },
+    {
+      "id": "c_tg_1795976707237_51d4",
+      "name": "xing",
+      "phoneNumber": "+tg2140806299",
+      "telegramUid": "2140806299",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Just now",
+      "stage": "lead",
+      "tags": [
+        "Telegram Inbound"
+      ],
+      "optInStatus": "implicit_opt_in",
+      "optInMethod": "telegram_bot_start",
+      "optInDate": "2026-11-29",
+      "optInSource": "Telegram Live Reply",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "initialSessionId": "ub_primary",
+      "notes": "Auto-created from incoming Telegram reply.",
+      "createdAt": "2026-11-29T18:25:07.237Z",
+      "assignedModeratorId": "usr_1795975471408_5fbe",
+      "isArchived": false
+    },
+    {
+      "id": "c_tg_1795976278110_fb31",
+      "name": "Spam Info Bot",
+      "phoneNumber": "+tg178220800",
+      "telegramUsername": "SpamBot",
+      "telegramUid": "178220800",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Just now",
+      "stage": "lead",
+      "tags": [
+        "Telegram Inbound"
+      ],
+      "optInStatus": "implicit_opt_in",
+      "optInMethod": "telegram_bot_start",
+      "optInDate": "2026-11-29",
+      "optInSource": "Telegram Live Reply",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "initialSessionId": "ub_primary",
+      "notes": "Auto-created from incoming Telegram reply.",
+      "createdAt": "2026-11-29T18:17:58.109Z"
+    },
+    {
+      "id": "c_tg_1795975931874_2726",
+      "name": "Telegram User 7833901841",
+      "phoneNumber": "+tg7833901841",
+      "telegramUid": "7833901841",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Just now",
+      "stage": "lead",
+      "tags": [
+        "Telegram Inbound"
+      ],
+      "optInStatus": "implicit_opt_in",
+      "optInMethod": "telegram_bot_start",
+      "optInDate": "2026-11-29",
+      "optInSource": "Telegram Live Reply",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "initialSessionId": "ub_primary",
+      "notes": "Auto-created from incoming Telegram reply.",
+      "createdAt": "2026-11-29T18:12:11.873Z"
+    },
+    {
+      "id": "c_1795975135317_510",
+      "name": "Contact 0769",
+      "phoneNumber": "+16477670769",
+      "telegramUid": "tg_622874865",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Verified via Ingestion",
+      "company": "",
+      "email": "",
+      "stage": "lead",
+      "tags": [
+        "Telegram Verified",
+        "Batch Filter"
+      ],
+      "optInStatus": "explicit_opt_in",
+      "optInMethod": "auto_assigned",
+      "optInDate": "2026-11-29",
+      "optInSource": "Phone Filter Tool",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "customFields": {},
+      "notes": "Verified via Telegram Port 200 Gateway.",
+      "createdAt": "2026-11-29T17:58:55.317Z",
+      "assignedModeratorId": "usr_1795975471408_5fbe",
+      "isArchived": false
+    },
+    {
+      "id": "c_1795975135317_511",
+      "name": "Contact 7143",
+      "phoneNumber": "+12367777143",
+      "telegramUid": "tg_611029384",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Verified via Ingestion",
+      "company": "",
+      "email": "",
+      "stage": "lead",
+      "tags": [
+        "Telegram Verified",
+        "Batch Filter"
+      ],
+      "optInStatus": "explicit_opt_in",
+      "optInMethod": "auto_assigned",
+      "optInDate": "2026-11-29",
+      "optInSource": "Phone Filter Tool",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "customFields": {},
+      "notes": "Verified via Telegram Port 200 Gateway.",
+      "createdAt": "2026-11-29T17:58:55.317Z",
+      "assignedModeratorId": "usr_admin",
+      "isArchived": false
+    },
+    {
+      "id": "c_1795975135317_512",
+      "name": "Contact 3005",
+      "phoneNumber": "+17807003005",
+      "telegramUid": "tg_594248286",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Verified via Ingestion",
+      "company": "",
+      "email": "",
+      "stage": "lead",
+      "tags": [
+        "Telegram Verified",
+        "Batch Filter"
+      ],
+      "optInStatus": "explicit_opt_in",
+      "optInMethod": "auto_assigned",
+      "optInDate": "2026-11-29",
+      "optInSource": "Phone Filter Tool",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "customFields": {},
+      "notes": "Verified via Telegram Port 200 Gateway.",
+      "createdAt": "2026-11-29T17:58:55.317Z",
+      "assignedModeratorId": "usr_1795975471408_5fbe",
+      "isArchived": false
+    },
+    {
+      "id": "c_1795975135317_513",
+      "name": "Contact 1246",
+      "phoneNumber": "+14372261246",
+      "telegramUsername": "user_1246",
+      "telegramUid": "tg_601158150",
+      "hasTelegram": true,
+      "telegramStatus": "active",
+      "lastSeen": "Verified via Ingestion",
+      "company": "",
+      "email": "",
+      "stage": "lead",
+      "tags": [
+        "Telegram Verified",
+        "Batch Filter"
+      ],
+      "optInStatus": "explicit_opt_in",
+      "optInMethod": "auto_assigned",
+      "optInDate": "2026-11-29",
+      "optInSource": "Phone Filter Tool",
+      "googleContactSynced": false,
+      "assignedToAgentId": "usr_admin",
+      "customFields": {},
+      "notes": "Verified via Telegram Port 200 Gateway.",
+      "createdAt": "2026-11-29T17:58:55.317Z",
+      "assignedModeratorId": "usr_admin",
+      "isArchived": false
+    }
+  ],
+  "chats": {
+    "c_tg_1795975931874_2726": [
+      {
+        "id": "m_in_1795975931874_b036",
+        "contactId": "c_tg_1795975931874_2726",
+        "sender": "contact",
+        "senderName": "Telegram User 7833901841",
+        "text": "Need translator Chinese English \nMalaysia \nSalary 10.000$\n\nCompany in  Malaysia\n________\n\n📍 Location: Malaysia Kl\n\n🥰 Number of openings: 2\n🥰 Gender: Female/ Male \n🥰 Position: Call Center \n🥰 Salary: Can be discussed \n🥰 Monthly days off: 4 days\n🥰 Nationality: Indian Pakistani \n🥰 Language: Indian languages ​​(e.g., Hindi, etc.)\n🥰 Working hours: Day shift\n🥰 Accommodation/Meals: Private room provided\n🥰 Contract duration: 6 months\n\n🆑 Target market: India (Focus: Educating the public about Ponzi schemes)\n__\n📍 Location: Penang, Malaysia\n\nNumber of Openings: 1\nGender: Male  Female \nPosition: Translator\nSalary: Determined based on ability\nDays off per Month: 4\nNationality: No restriction\nLanguage: Fluent in English and Chinese\nWorking Hours: 9:30 AM to 10:00 PM (US time)\nMeals and Accommodation Provided: Provided\n__\n📍 Location：Malaysia \n\n🥰 Number of people：1\n🥰 Gender：Female\n🥰 Position：AI model\n🥰 Salary：4000+1% commission \n🥰 Days Off Per Month：Interview Discussion\n🥰 Nationality：Any\n🥰 Language：Fluent in English and Chinese \n🥰 Working Hours：US time\n🥰 ​​Meals and Accommodation Provided：Yes\n\n🆑 What Market to Do：\n____\n\nPosition: Model Real face \nSalary: 4000$\nGender: Female\nLanguage: English\nNationality Requirement: Filipino\nmarket: Filipino \nWorking Hours: 10 hours per day\nAccommodation and Meals: Fully provided\n\nWork Location: Malaysia\n____\n\n📍 Location: Malaysia\n\n🥰 Number of translators needed: 4\n🥰 Gender: Male or female\n🥰 Position: On-site interpreter\n🥰 Salary: $4000 - $5000 USD\n🥰 Days off per month: 2-4\n🥰 Nationality: Malaysia, Taiwan, China, Singapore\n🥰 Languages: Chinese, English\n🥰Working hours: To be discussed in the interview\n Accommodation and \n🥰meals: Provided\n🥰Target market: United States\n_\n\n📍 地点 ： 老挝\n\n🥰 需要翻译的人数 ： 4 5\n🥰 性别 ：男女都可以\n🥰 职位 ：现场翻译\n🥰 薪水 ：5000-6000usd\n🥰 月休 ： 2-4\n🥰 国籍 ： 马来西亚，台湾，中国，新加坡\n🥰 语言 ： 中文 英文 要会看中英文字\n🥰 工作时间 ： 面试\n🥰提供餐住 ：提供\n🆑做什么市场:美国\n\n@Ah_tor08\n_\n📍 Location：Malaysia\n\n🥰 Number of people：1\n🥰 Gender：Female\n🥰 Position：Call center\n🥰 Salary：3500（Increases based on work ability and attitude）\n🥰 Days Off Per Month：Every Saturday \n🥰 Nationality：Native Spanish speakers are eligible\n🥰 Language：Spanish, basic English\n🥰 Working Hours：10 hours per day\n🥰 ​​Meals and Accommodation Provided：Yes, single room\n\n🆑 What Market to Do：Cryptocurrency\n\n@Ah_tor08\n_\n📍 Location：Myanmar Yatai \n\n🥰 Number of people：2\n🥰 Gender：Male\n🥰 Position：Real face\n🥰 Salary：6000+300\n🥰 Days Off Per Month：4\n🥰 Nationality：Western facial features (fair skin)\n🥰 Language：Fluent in English \n🥰 Working Hours：10 hours per day\n🥰 ​​Meals and Accommodation Provided：Yes\n\n📃Contact：6 months \n\n🆑 What Market to Do：Stocks\n\n@Ah_tor08\n\nGroup work: \nhttps://t.me/tortor008",
+        "timestamp": "18:12:11",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      }
+    ],
+    "c_1795975135317_510": [
+      {
+        "id": "m_srv_1795976212627_dcb9",
+        "contactId": "c_1795975135317_510",
+        "sender": "agent",
+        "senderName": "Admin4141",
+        "text": "Hi",
+        "timestamp": "18:16:52",
+        "status": "sent"
+      }
+    ],
+    "c_1795975135317_511": [
+      {
+        "id": "m_srv_1795976229391_fe47",
+        "contactId": "c_1795975135317_511",
+        "sender": "agent",
+        "senderName": "Admin4141",
+        "text": "Hi",
+        "timestamp": "18:17:09",
+        "status": "sent"
+      }
+    ],
+    "c_tg_1795976278110_fb31": [
+      {
+        "id": "m_in_1795976278110_6245",
+        "contactId": "c_tg_1795976278110_fb31",
+        "sender": "contact",
+        "senderName": "Spam Info Bot",
+        "text": "Good news, no limits are currently applied to your account. You’re free as a bird!",
+        "timestamp": "18:17:58",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      },
+      {
+        "id": "m_in_1795976283245_d610",
+        "contactId": "c_tg_1795976278110_fb31",
+        "sender": "contact",
+        "senderName": "Spam Info Bot",
+        "text": "Has your account been limited recently?",
+        "timestamp": "18:18:03",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      },
+      {
+        "id": "m_in_1795976296759_c224",
+        "contactId": "c_tg_1795976278110_fb31",
+        "sender": "contact",
+        "senderName": "Spam Info Bot",
+        "text": "It is possible that you did too many similar actions at once — such limits are temporary and will soon be removed automatically. Please try later or subscribe to Telegram Premium to get less strict limits.",
+        "timestamp": "18:18:16",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      },
+      {
+        "id": "m_in_1795977039744_e92e",
+        "contactId": "c_tg_1795976278110_fb31",
+        "sender": "contact",
+        "senderName": "Spam Info Bot",
+        "text": "Good news, no limits are currently applied to your account. You’re free as a bird!",
+        "timestamp": "18:30:39",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      }
+    ],
+    "c_tg_1795976707237_51d4": [
+      {
+        "id": "m_in_1795976707237_cc03",
+        "contactId": "c_tg_1795976707237_51d4",
+        "sender": "contact",
+        "senderName": "xing",
+        "text": "😁😁😁😁     🔤🔤8️⃣5️⃣5️⃣\n😁😁😁😁​​​    🪙💥💫☀️⚡️🪙\n😁😁😁😁\n😶‍🌫️អកាសពិសេស​ៗ​បានមកដល់ហើយ😶‍🌫️\n🆕ប្រាក់រង្វាន់ដល់ពិសេសថ្មីមិនធ្លាប់មាន\n\n❤️គ្រាន់តែfollow&Share Post❤️\nនិងទទូលបានរង្វាន់ដល់ពិសេសពិសាល់!\nកំអោយអកាសនេះរំលង់ផុត់ណាបងៗ\n😀😀😃\n\n⭐របៀបដាក់ប្រាក់Auto⭐\n​  📏📏📏📏📏📏📏📏\n🧩 សម្រាប់ពណ៍មានបន្ថែម\n❤️❤️❤️❤️❤️ ADMIN \n⛓❤️❤️៖ ចុចចូលឥឡូវនេះ\n🙂TG-Admin @Ac855aclass\n🙄TG-Admin @AC855loveu",
+        "timestamp": "18:25:07",
+        "status": "read",
+        "sessionId": "ub_primary",
+        "sessionLabel": "Primary Telegram Line"
+      }
+    ],
+    "c_1795975135318_523": [
+      {
+        "id": "m_srv_1795976914045_6958",
+        "contactId": "c_1795975135318_523",
+        "sender": "agent",
+        "senderName": "Admin4141",
+        "text": "Hi",
+        "timestamp": "18:28:34",
+        "status": "sent"
+      }
+    ],
+    "c_wh_messenger_1796890782961_2748": [
+      {
+        "id": "m_wh_1796890782961_f7b6",
+        "contactId": "c_wh_messenger_1796890782961_2748",
+        "sender": "contact",
+        "senderName": "Messenger u1",
+        "text": "test",
+        "timestamp": "08:19:42",
+        "status": "delivered",
+        "platform": "messenger",
+        "connectionLabel": "Page 123"
+      }
+    ],
+    "c_1795975135318_552": []
+  },
+  "moderatorRouting": {
+    "enabled": false,
+    "mode": "round_robin",
+    "defaultModeratorId": "usr_mod_1",
+    "autoRouteNewContacts": true,
+    "autoRouteInboundMessages": true,
+    "lastRoundRobinIndex": 398,
+    "targetRoles": [
+      "viewer",
+      "moderator",
+      "editor",
+      "admin"
+    ],
+    "contactsExplicitlyCleared": false
+  },
+  "auditLogs": []
+}

@@ -1,0 +1,21 @@
+{
+  "admin": {
+    "id": "usr_admin",
+    "username": "Admin4141",
+    "name": "Admin4141",
+    "email": "hidden25soul@gmail.com",
+    "role": "admin",
+    "status": "approved",
+    "googleLinked": true,
+    "avatar": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80",
+    "department": "Executive Operations",
+    "assignedPort": 200,
+    "passwordSalt": "b65b9095d7c6bc895310d31f3c16e8f0",
+    "passwordHash": "926e698758cb7ac0cf307bdd2192e159d915bdb0cebd3d1a3c8673e2a4d1a4d9c517d585c04ad754752de768265ff3dd2570187c1c5972bb283164f569c9e6b0",
+    "tokenVersion": 1,
+    "createdAt": "2026-12-02T13:17:23.144Z"
+  },
+  "users": [],
+  "signupRequests": [],
+  "sessionSecret": "eea388e3dea6b178ab242a5d302872a3ca13a12d7ace72501769c4b56cae4777"
+}

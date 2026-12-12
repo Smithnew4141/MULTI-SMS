@@ -1,0 +1,25 @@
+{
+  "preferredSource": "gmail_directory",
+  "connections": [
+    {
+      "id": "conn_acct_6037f7ac56",
+      "label": "Admin4141 (hidden25soul@gmail.com)",
+      "email": "hidden25soul@gmail.com",
+      "provider": "email_password_auto",
+      "sourceMode": "gmail_directory",
+      "secret": "cred_205d24e8a08a634d",
+      "status": "connected",
+      "connectedAt": "2026-12-12T07:57:37.663Z",
+      "lastVerifiedAt": "2026-12-12T07:57:37.663Z",
+      "connectedBy": "Admin4141"
+    }
+  ],
+  "updatedAt": "2026-12-12T07:57:37.663Z",
+  "activeConnectionId": "conn_acct_6037f7ac56",
+  "gmailCredential": {
+    "email": "hidden25soul@gmail.com",
+    "displayName": "Admin4141",
+    "authMode": "app_password",
+    "verifiedAt": "2026-12-12T07:57:37.663Z"
+  }
+}
