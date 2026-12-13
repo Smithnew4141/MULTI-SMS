@@ -70,6 +70,11 @@ import {
   sendMTProtoDirectMessage,
 } from '../services/telegramService';
 import { SupportedLanguage } from '../translations';
+import {
+  canUseIntegrationPlatform,
+  getEffectiveAssignedPlatforms,
+  getOperationalAccess,
+} from '../utils/rbac';
 
 interface PhoneFilterViewProps {
   currentUser: UserAccount;
@@ -226,15 +231,26 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
     } catch {}
   }, [barMargins]);
 
+  const operationalAccess = getOperationalAccess(currentUser);
+  const allowedPlatforms = useMemo<MessagingPlatform[]>(
+    () =>
+      operationalAccess === 'assigned'
+        ? getEffectiveAssignedPlatforms(currentUser)
+        : [...ALL_PLATFORMS],
+    [currentUser, operationalAccess]
+  );
+  const canUseTelegram =
+    operationalAccess !== 'assigned' || canUseIntegrationPlatform(currentUser, 'telegram');
+
   const [viewTab, setViewTab] = useState<
     'platform_extractor' | 'google_maps' | 'phone_checker' | 'channel_scraper'
   >('platform_extractor');
 
   // Multi-Platform Contact Extractor State
-  const [selectedPlatforms, setSelectedPlatforms] = useState<MessagingPlatform[]>([...ALL_PLATFORMS]);
+  const [selectedPlatforms, setSelectedPlatforms] = useState<MessagingPlatform[]>(() => [...allowedPlatforms]);
   const [extractRawInput, setExtractRawInput] = useState<string>('');
   const [extractIncludeCrm, setExtractIncludeCrm] = useState<boolean>(true);
-  const [extractIncludeLiveTg, setExtractIncludeLiveTg] = useState<boolean>(true);
+  const [extractIncludeLiveTg, setExtractIncludeLiveTg] = useState<boolean>(canUseTelegram);
   const [extractUploadedRows, setExtractUploadedRows] = useState<Record<string, any>[]>([]);
   const [isExtractingPlatforms, setIsExtractingPlatforms] = useState<boolean>(false);
   const [platformExtractError, setPlatformExtractError] = useState<string | null>(null);
@@ -316,7 +332,30 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
   const [mapsFieldFilter, setMapsFieldFilter] = useState<'all' | 'phone' | 'email' | 'username' | 'id'>('all');
   const [mapsPlatformFilter, setMapsPlatformFilter] = useState<'all' | ExtractorPlatformCategory>('all');
   const [mapsDisplayMode, setMapsDisplayMode] = useState<'categorized' | 'flat'>('categorized');
-  const [mapsCheckTelegram, setMapsCheckTelegram] = useState<boolean>(true);
+  const [mapsCheckTelegram, setMapsCheckTelegram] = useState<boolean>(canUseTelegram);
+
+  React.useEffect(() => {
+    if (!canUseTelegram && (viewTab === 'phone_checker' || viewTab === 'channel_scraper')) {
+      setViewTab('platform_extractor');
+    }
+    if (!canUseTelegram && extractIncludeLiveTg) {
+      setExtractIncludeLiveTg(false);
+    }
+    if (!canUseTelegram && mapsCheckTelegram) {
+      setMapsCheckTelegram(false);
+    }
+  }, [canUseTelegram, viewTab, extractIncludeLiveTg, mapsCheckTelegram]);
+
+  React.useEffect(() => {
+    setSelectedPlatforms((prev) => {
+      const next = prev.filter((p) => allowedPlatforms.includes(p));
+      if (next.length > 0) return next;
+      return [...allowedPlatforms];
+    });
+    if (extractedPlatformFilter !== 'all' && !allowedPlatforms.includes(extractedPlatformFilter)) {
+      setExtractedPlatformFilter('all');
+    }
+  }, [allowedPlatforms, extractedPlatformFilter]);
   const [mapsSearch, setMapsSearch] = useState<string>('');
   const [mapsSavedMsg, setMapsSavedMsg] = useState<string | null>(null);
   const [startingChatRowId, setStartingChatRowId] = useState<string | null>(null);
@@ -513,7 +552,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
   }, [filteredMapsContacts, mapsPlatformFilter]);
 
   const extractedContactsByPlatform = useMemo(() => {
-    const seq: Array<{ id: MessagingPlatform; label: string; items: ExtractedPlatformContact[] }> = ALL_PLATFORMS.map(
+    const seq: Array<{ id: MessagingPlatform; label: string; items: ExtractedPlatformContact[] }> = allowedPlatforms.map(
       (plat) => ({
         id: plat,
         label: getPlatformMeta(plat).name,
@@ -524,7 +563,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
       if (extractedPlatformFilter !== 'all') return group.id === extractedPlatformFilter;
       return group.items.length > 0;
     });
-  }, [filteredExtractedContacts, extractedPlatformFilter]);
+  }, [filteredExtractedContacts, extractedPlatformFilter, allowedPlatforms]);
 
   const handleTogglePlatformSelection = (platform: MessagingPlatform) => {
     setSelectedPlatforms((prev) =>
@@ -2006,54 +2045,60 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setViewTab('phone_checker')}
-            className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
-              viewTab === 'phone_checker'
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            <Phone className="w-3.5 h-3.5 shrink-0" />
-            <span>Phone Filter &amp; Telegram Checker</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewTab('channel_scraper')}
-            className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
-              viewTab === 'channel_scraper'
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5 shrink-0" />
-            <span>Channel &amp; Group Scraper</span>
-            {scrapedMembers.length > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-white/20 text-current font-mono">
-                {scrapedMembers.length}
-              </span>
-            )}
-          </button>
+          {canUseTelegram && (
+            <>
+              <button
+                type="button"
+                onClick={() => setViewTab('phone_checker')}
+                className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                  viewTab === 'phone_checker'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
+                }`}
+              >
+                <Phone className="w-3.5 h-3.5 shrink-0" />
+                <span>Phone Filter &amp; Telegram Checker</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTab('channel_scraper')}
+                className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                  viewTab === 'channel_scraper'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
+                }`}
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>Channel &amp; Group Scraper</span>
+                {scrapedMembers.length > 0 && (
+                  <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-white/20 text-current font-mono">
+                    {scrapedMembers.length}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
         </div>
 
-        <div className="flex flex-nowrap items-center gap-2 pl-2 border-l border-neutral-200 dark:border-neutral-800 shrink-0">
-          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">MTProto Account:</span>
-          <select
-            value={selectedSessionId}
-            onChange={(e) => setSelectedSessionId(e.target.value)}
-            className="px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-white whitespace-nowrap shrink-0"
-          >
-            <option value="">
-              Auto ({activeUserbotSessions.length > 0 ? `${activeUserbotSessions.length} active` : 'First Connected'})
-            </option>
-            {userbotSessions.map((ub) => (
-              <option key={ub.id} value={ub.id}>
-                {ub.label || ub.phone} ({ub.healthStatus})
+        {canUseTelegram && (
+          <div className="flex flex-nowrap items-center gap-2 pl-2 border-l border-neutral-200 dark:border-neutral-800 shrink-0">
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">MTProto Account:</span>
+            <select
+              value={selectedSessionId}
+              onChange={(e) => setSelectedSessionId(e.target.value)}
+              className="px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-white whitespace-nowrap shrink-0"
+            >
+              <option value="">
+                Auto ({activeUserbotSessions.length > 0 ? `${activeUserbotSessions.length} active` : 'First Connected'})
               </option>
-            ))}
-          </select>
-        </div>
+              {userbotSessions.map((ub) => (
+                <option key={ub.id} value={ub.id}>
+                  {ub.label || ub.phone} ({ub.healthStatus})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {viewTab === 'platform_extractor' ? (
@@ -2093,10 +2138,10 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setSelectedPlatforms([...ALL_PLATFORMS])}
+                  onClick={() => setSelectedPlatforms([...allowedPlatforms])}
                   className="px-2.5 py-1 text-[11px] font-semibold rounded border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800"
                 >
-                  Select All ({ALL_PLATFORMS.length})
+                  Select All ({allowedPlatforms.length})
                 </button>
                 <button
                   type="button"
@@ -2109,7 +2154,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {ALL_PLATFORMS.map((plat) => {
+              {allowedPlatforms.map((plat) => {
                 const meta = getPlatformMeta(plat);
                 const checked = selectedPlatforms.includes(plat);
                 return (
@@ -2170,15 +2215,17 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                     />
                     <span>Pull existing CRM Contacts ({contacts.length}) across selected platforms</span>
                   </label>
-                  <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={extractIncludeLiveTg}
-                      onChange={(e) => setExtractIncludeLiveTg(e.target.checked)}
-                      className="rounded border-neutral-300 text-sky-600"
-                    />
-                    <span>Live Telegram MTProto verify phones &amp; @usernames</span>
-                  </label>
+                  {canUseTelegram && (
+                    <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={extractIncludeLiveTg}
+                        onChange={(e) => setExtractIncludeLiveTg(e.target.checked)}
+                        className="rounded border-neutral-300 text-sky-600"
+                      />
+                      <span>Live Telegram MTProto verify phones &amp; @usernames</span>
+                    </label>
+                  )}
                 </div>
 
                 <button
@@ -2222,7 +2269,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                     >
                       All Platforms ({activeExtractedSourceList.length})
                     </button>
-                    {ALL_PLATFORMS.map((p) => {
+                    {allowedPlatforms.map((p) => {
                       const count = activeExtractedSourceList.filter((c) => c.platform === p).length;
                       return (
                         <button
@@ -3236,15 +3283,17 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   />
                   <span>Extract published emails &amp; social platform contacts (TG/WA/VB/IG/FB/TT/SC) from websites</span>
                 </label>
-                <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={mapsCheckTelegram}
-                    onChange={(e) => setMapsCheckTelegram(e.target.checked)}
-                    className="rounded border-neutral-300 text-sky-600"
-                  />
-                  <span>Verify Telegram accounts via active MTProto</span>
-                </label>
+                {canUseTelegram && (
+                  <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mapsCheckTelegram}
+                      onChange={(e) => setMapsCheckTelegram(e.target.checked)}
+                      className="rounded border-neutral-300 text-sky-600"
+                    />
+                    <span>Verify Telegram accounts via active MTProto</span>
+                  </label>
+                )}
               </div>
 
               <button
@@ -3792,7 +3841,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </>
           )}
         </div>
-      ) : viewTab === 'phone_checker' ? (
+      ) : viewTab === 'phone_checker' && canUseTelegram ? (
         <>
           {uploadError && (
             <div className="p-3 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
@@ -4322,7 +4371,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </div>
           )}
         </>
-      ) : (
+      ) : canUseTelegram ? (
         /* Channel & Group Scraper View */
         <>
           {scrapeError && (
@@ -5163,7 +5212,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </div>
           )}
         </>
-      )}
+      ) : null}
     </div>
   );
 };

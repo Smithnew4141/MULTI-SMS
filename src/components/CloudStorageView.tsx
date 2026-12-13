@@ -126,7 +126,7 @@ export const CloudStorageView: React.FC<CloudStorageViewProps> = ({
 
         <label
           className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg text-white transition-all cursor-pointer ${
-            currentUser.role === 'viewer'
+            currentUser.role === 'member'
               ? 'bg-neutral-400 dark:bg-neutral-700 cursor-not-allowed opacity-60'
               : 'bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20'
           }`}
@@ -136,7 +136,7 @@ export const CloudStorageView: React.FC<CloudStorageViewProps> = ({
           <input
             type="file"
             onChange={handleFileUpload}
-            disabled={currentUser.role === 'viewer'}
+            disabled={currentUser.role === 'member'}
             className="hidden"
           />
         </label>
@@ -241,7 +241,7 @@ export const CloudStorageView: React.FC<CloudStorageViewProps> = ({
                     <span>{copiedId === file.id ? 'Copied Link' : 'Copy Link'}</span>
                   </button>
 
-                  {currentUser.role !== 'viewer' && (
+                  {currentUser.role !== 'member' && (
                     <button
                       type="button"
                       onClick={() => onDeleteFile(file.id)}

@@ -27,9 +27,10 @@ export const DEFAULT_EDITOR_ASSIGNED_PLATFORMS: MessagingPlatform[] = [
   'messenger',
 ];
 
-export type RoleActorLike = Pick<UserAccount, 'role' | 'permissions' | 'assignedPlatforms'> & {
+export type RoleActorLike = Pick<UserAccount, 'role' | 'permissions'> & {
   id?: string;
   username?: string;
+  assignedPlatforms?: readonly string[];
 };
 
 export function normalizeUserRole(rawRole: unknown): UserRole {
@@ -359,6 +360,25 @@ export function canAccessFullscreenChat(_actor?: RoleActorLike | UserRole | null
 }
 
 export function canAssignContactsToTeam(actor?: RoleActorLike | UserRole | null): boolean {
+  const role = getRole(actor);
+  return role === 'super_admin' || role === 'admin';
+}
+
+export function canManageGlobalIntegrationRules(actor?: RoleActorLike | UserRole | null): boolean {
+  const access = getPlatformIntegrationAccess(actor);
+  return access === 'full' || access === 'rules';
+}
+
+export function isWebsiteSettingsFull(actor?: RoleActorLike | UserRole | null): boolean {
+  return canAccessWebsiteSettings(actor) === 'full';
+}
+
+export function canDeleteAllContacts(actor?: RoleActorLike | UserRole | null): boolean {
+  const role = getRole(actor);
+  return role === 'super_admin' || role === 'admin';
+}
+
+export function canDeleteCampaignBackups(actor?: RoleActorLike | UserRole | null): boolean {
   const role = getRole(actor);
   return role === 'super_admin' || role === 'admin';
 }

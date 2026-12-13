@@ -1026,7 +1026,7 @@ delete_option('telepulse_crm_sync_forms');
 
                 <button
                   type="submit"
-                  disabled={currentUser.role === 'viewer'}
+                  disabled={currentUser.role === 'member'}
                   className="px-5 py-2 text-xs font-semibold bg-sky-600 hover:bg-sky-500 disabled:bg-neutral-400 text-white rounded-lg shadow-sm transition-colors"
                 >
                   Save Settings
@@ -1064,7 +1064,7 @@ delete_option('telepulse_crm_sync_forms');
                   type="checkbox"
                   checked={wpConfig.syncWooCommerceOrders}
                   onChange={(e) => onUpdateWpConfig({ syncWooCommerceOrders: e.target.checked })}
-                  disabled={currentUser.role === 'viewer'}
+                  disabled={currentUser.role === 'member'}
                   className="w-4 h-4 text-sky-600 rounded cursor-pointer"
                 />
               </div>
@@ -1087,7 +1087,7 @@ delete_option('telepulse_crm_sync_forms');
                   type="checkbox"
                   checked={wpConfig.syncContactForm7}
                   onChange={(e) => onUpdateWpConfig({ syncContactForm7: e.target.checked })}
-                  disabled={currentUser.role === 'viewer'}
+                  disabled={currentUser.role === 'member'}
                   className="w-4 h-4 text-sky-600 rounded cursor-pointer"
                 />
               </div>
@@ -1110,7 +1110,7 @@ delete_option('telepulse_crm_sync_forms');
                   type="checkbox"
                   checked={wpConfig.autoBroadcastNewPosts}
                   onChange={(e) => onUpdateWpConfig({ autoBroadcastNewPosts: e.target.checked })}
-                  disabled={currentUser.role === 'viewer'}
+                  disabled={currentUser.role === 'member'}
                   className="w-4 h-4 text-sky-600 rounded cursor-pointer"
                 />
               </div>

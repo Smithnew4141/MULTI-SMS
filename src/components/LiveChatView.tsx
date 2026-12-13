@@ -52,7 +52,16 @@ import {
   Inbox,
   ArrowRight,
   AlertCircle,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
+import {
+  canAccessChatHistory,
+  canAccessFullscreenChat,
+  canAssignContactsToTeam,
+  canDeleteChatHistory,
+  canUseIntegrationPlatform,
+} from '../utils/rbac';
 import {
   Contact,
   ChatMessage,
@@ -105,6 +114,9 @@ interface LiveChatViewProps {
   userbotSessions: UserbotSession[];
   authToken?: string | null;
   lang: SupportedLanguage;
+  isFullScreen?: boolean;
+  isFullScreenLocked?: boolean;
+  onToggleFullScreen?: () => void;
   onSendMessage: (
     contactId: string,
     text: string,
@@ -395,12 +407,18 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   onUpdateContact,
   onDeleteChatHistoryIds,
   onClearAllChatHistory,
+  isFullScreen = false,
+  isFullScreenLocked = false,
+  onToggleFullScreen,
   onLogout,
 }) => {
-  const isAdmin = currentUser.role === 'admin';
+  const isAdmin = currentUser.role === 'super_admin' || currentUser.role === 'admin';
   const isModerator = currentUser.role === 'moderator';
-  const isViewer = currentUser.role === 'viewer';
-  const canAssignContacts = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const isViewer = currentUser.role === 'member';
+  const canAssignContacts = canAssignContactsToTeam(currentUser);
+  const canUseHistory = canAccessChatHistory(currentUser);
+  const canDeleteHistory = canDeleteChatHistory(currentUser);
+  const canFullscreenChat = canAccessFullscreenChat(currentUser);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
   const [confirmClearAllHistory, setConfirmClearAllHistory] = useState(false);
   const [deletingHistory, setDeletingHistory] = useState(false);
@@ -436,12 +454,8 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   const [isDraggingSplit, setIsDraggingSplit] = useState<'routing' | 'inbox' | null>(null);
   const chatShellRef = useRef<HTMLDivElement>(null);
 
-  const roleScopedContacts =
-    isModerator || isViewer
-      ? contacts.filter(
-          (c) => c.assignedModeratorId === currentUser.id || c.assignedToAgentId === currentUser.id
-        )
-      : contacts;
+  // Contacts are pre-scoped securely by /api/crm/state for all 5 roles
+  const roleScopedContacts = contacts;
 
   // Top mode switcher: Live Inbox vs Chat History monitor
   const [viewMode, setViewMode] = useState<'inbox' | 'chat_history'>('inbox');
@@ -536,11 +550,15 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   };
 
   useEffect(() => {
-    if (viewMode === 'chat_history') {
+    if (!canUseHistory && viewMode === 'chat_history') {
+      setViewMode('inbox');
+      return;
+    }
+    if (viewMode === 'chat_history' && canUseHistory) {
       void fetchChatHistory();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode, historyPlatformFilter, historySenderFilter, historyAgentFilter, historySearch, authToken]);
+  }, [viewMode, canUseHistory, historyPlatformFilter, historySenderFilter, historyAgentFilter, historySearch, authToken]);
 
   const [inboxFilter, setInboxFilter] = useState<'all' | 'active_chats' | 'unread' | 'unassigned' | 'assigned' | 'opted_out'>('all');
   const [platformFilter, setPlatformFilter] = useState<'all' | MessagingPlatform>('all');
@@ -1279,7 +1297,9 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         type: 'warning',
         text:
           sendResult.warning ||
-          'Saved locally only — attach a live API token or Bridge Webhook URL in Integrations for external delivery.',
+          (isViewer
+            ? 'Saved locally only — channel delivery is currently offline.'
+            : 'Saved locally only — attach a live API token or Bridge Webhook URL in Integrations for external delivery.'),
       });
     }
     setChatInputText('');
@@ -1425,26 +1445,11 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     '';
   const unassignedTotalCount = contacts.filter((c) => !c.assignedModeratorId).length;
 
-  // Strict RBAC guard: Live Chat & Chat History are accessible ONLY to Admin and Editor
-  if (currentUser.role !== 'admin' && currentUser.role !== 'editor') {
-    return (
-      <div className="max-w-xl mx-auto mt-12 p-6 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-neutral-900 text-center space-y-3 shadow-sm">
-        <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto" />
-        <h2 className="text-base font-bold text-neutral-900 dark:text-white">
-          Authorization Required
-        </h2>
-        <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          Customer Live Chat and Chat History are restricted exclusively to Administrators and Editors.
-        </p>
-      </div>
-    );
-  }
-
   const allHistorySelected =
     historyRecords.length > 0 && historyRecords.every((r) => selectedHistoryIds.includes(r.id));
 
   const handleDeleteSelectedHistory = async () => {
-    if (!isAdmin || selectedHistoryIds.length === 0 || !onDeleteChatHistoryIds) return;
+    if (!canDeleteHistory || selectedHistoryIds.length === 0 || !onDeleteChatHistoryIds) return;
     setDeletingHistory(true);
     try {
       const idSet = new Set(selectedHistoryIds);
@@ -1460,7 +1465,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   };
 
   const handleDeleteAllHistory = async () => {
-    if (!isAdmin || !onClearAllChatHistory) return;
+    if (!canDeleteHistory || !onClearAllChatHistory) return;
     setDeletingHistory(true);
     try {
       await onClearAllChatHistory();
@@ -1489,7 +1494,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         onChange={(e) => handleFileChosen(e, 'document')}
       />
 
-      {/* Top Mode Bar: Live Inbox | Chat History */}
+      {/* Top Mode Bar: Live Inbox | Chat History (Permission-scoped) | Fullscreen Chat */}
       <div className="shrink-0 px-4 py-2 border-b border-neutral-200 dark:border-[#0E1621] bg-white dark:bg-[#17212B] flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-[#0E1621]">
           <button
@@ -1513,21 +1518,60 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
               </span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('chat_history')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-              viewMode === 'chat_history'
-                ? 'bg-[#3390EC] text-white shadow-sm'
-                : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D]'
-            }`}
-          >
-            <History className="w-3.5 h-3.5" />
-            <span>Chat History</span>
-          </button>
+          {canUseHistory && (
+            <button
+              type="button"
+              onClick={() => setViewMode('chat_history')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                viewMode === 'chat_history'
+                  ? 'bg-[#3390EC] text-white shadow-sm'
+                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Chat History</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+          {canFullscreenChat &&
+            (onToggleFullScreen && !isFullScreenLocked ? (
+              <button
+                type="button"
+                onClick={onToggleFullScreen}
+                aria-pressed={isFullScreen}
+                title={isFullScreen ? 'Exit Fullscreen Chat (Esc)' : 'Open Fullscreen Chat'}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
+                  isFullScreen
+                    ? 'bg-[#3390EC] text-white border-[#3390EC] hover:bg-[#2481dc]'
+                    : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#2B394A]'
+                }`}
+              >
+                {isFullScreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 text-[#3390EC]" />
+                )}
+                <span>{isFullScreen ? 'Exit Fullscreen Chat' : 'Fullscreen Chat'}</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold border border-[#3390EC] bg-[#3390EC] text-white shadow-xs">
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span>Fullscreen Live Chat</span>
+              </span>
+            ))}
+          {isViewer && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Sign Out"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
+          )}
           {viewMode === 'chat_history' ? (
             <>
               <button
@@ -1565,7 +1609,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                 <Download className="w-3 h-3" />
                 <span>Export CSV ({historyRecords.length})</span>
               </button>
-              {isAdmin && onDeleteChatHistoryIds && selectedHistoryIds.length > 0 && (
+              {canDeleteHistory && onDeleteChatHistoryIds && selectedHistoryIds.length > 0 && (
                 <button
                   type="button"
                   disabled={deletingHistory}
@@ -1576,7 +1620,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   <span>Delete Selected ({selectedHistoryIds.length})</span>
                 </button>
               )}
-              {isAdmin && onClearAllChatHistory && historyRecords.length > 0 && (
+              {canDeleteHistory && onClearAllChatHistory && historyRecords.length > 0 && (
                 confirmClearAllHistory ? (
                   <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40">
                     <span className="text-[11px] font-semibold text-rose-500">Confirm?</span>
@@ -1617,7 +1661,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         </div>
       </div>
 
-      {/* Contact Assignment & Routing Bar (Admin/Editor ONLY) OR Assigned Queue Banner (Moderator) — Hidden for Viewer */}
+      {/* Contact Assignment & Routing Bar (Super Admin/Admin ONLY) OR Live Chat Workspace Banner (Moderator/Editor) */}
       {viewMode === 'inbox' && !isViewer && (isModerator ? (
         <div
           style={{
@@ -1765,7 +1809,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     const rolesToSplit: UserRole[] =
                       moderatorRouting?.targetRoles && moderatorRouting.targetRoles.length > 0
                         ? moderatorRouting.targetRoles
-                        : ['viewer', 'moderator', 'editor', 'admin'];
+                        : ['member', 'moderator', 'editor', 'admin', 'super_admin'];
                     onDistributeRoundRobin('all', rolesToSplit);
                     setRoutingBannerToast(`Distributed evenly across ${rolesToSplit.join(', ')}`);
                     setTimeout(() => setRoutingBannerToast(null), 3500);
@@ -1911,7 +1955,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   <table className="w-full text-left text-xs">
                     <thead className="bg-neutral-50 dark:bg-[#0E1621] text-neutral-500 dark:text-neutral-400 text-[11px] uppercase border-b border-neutral-200 dark:border-[#242F3D]">
                       <tr>
-                        {isAdmin && (
+                        {canDeleteHistory && (
                           <th className="px-3 py-2.5 w-8">
                             <input
                               type="checkbox"
@@ -1957,7 +2001,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                               isChecked ? 'bg-rose-500/5' : ''
                             }`}
                           >
-                            {isAdmin && (
+                            {canDeleteHistory && (
                               <td className="px-3 py-2.5">
                                 <input
                                   type="checkbox"
@@ -2059,23 +2103,25 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         >
           {/* Telegram Top Search & Filter */}
           <div className="p-3 border-b border-neutral-100 dark:border-[#0E1621] space-y-2.5 shrink-0">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-100 block truncate">
                   {showArchived
                     ? `Archived Chats (${archivedContacts.length})`
-                    : isAdmin
+                    : isAdmin || isViewer
                     ? `Customer Live Chat (${activeWorkspaceContacts.length})`
                     : `Live Inbox (${activeWorkspaceContacts.length})`}
                 </span>
                 <span className="text-[10px] text-neutral-500 dark:text-neutral-400 tabular-nums block truncate">
-                  {channelsStatus
+                  {isViewer
+                    ? 'Customer Support Chat'
+                    : channelsStatus
                     ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalConnectedAccounts} Connected`
                     : `${userbotSessions.filter((u) => u.healthStatus === 'active').length} Userbots Active · Omnichannel`}
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {onSyncLiveMessages && (
                   <button
                     type="button"
@@ -2128,18 +2174,6 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     {archivedContacts.length}
                   </span>
                 </button>
-
-                {isViewer && onLogout && (
-                  <button
-                    type="button"
-                    onClick={onLogout}
-                    title="Sign Out"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <LogOut className="w-3 h-3" />
-                    <span>Logout</span>
-                  </button>
-                )}
               </div>
             </div>
 
@@ -2468,7 +2502,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                 }`}
                               >
                                 <TypingDots dotClass="bg-current" />
-                                <span>Userbot typing...</span>
+                                <span>{isViewer ? 'Replying...' : 'Userbot typing...'}</span>
                               </span>
                             ) : previewMsg ? (
                               <span data-no-translate="true">
@@ -2626,6 +2660,8 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                             <span>
                               {activeContact.platform && activeContact.platform !== 'telegram'
                                 ? `${getPlatformMeta(activeContact.platform).name}`
+                                : isViewer
+                                ? 'Customer Support'
                                 : initiatingSession?.label || 'Userbot'}{' '}
                               is typing...
                             </span>
@@ -2638,6 +2674,8 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                     ? ` (${activeContact.platformConnectionLabel})`
                                     : ''
                                 }`
+                              : isViewer
+                              ? 'Telegram'
                               : initiatingSession?.label || 'Userbot #1'}{' '}
                             · <span className="font-mono">{activeContact.phoneNumber}</span>
                           </span>
@@ -2660,8 +2698,12 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                         }
                         className="text-xs px-2 py-1 rounded-lg border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
                       >
-                        <option value="telegram">Telegram</option>
-                        {OMNICHANNEL_PLATFORMS.map((p) => (
+                        {(currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram')) && (
+                          <option value="telegram">Telegram</option>
+                        )}
+                        {OMNICHANNEL_PLATFORMS.filter(
+                          (p) => currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, p.id)
+                        ).map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}
                           </option>
@@ -2997,7 +3039,15 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                           <span className="flex items-center gap-1.5">
                             <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 text-amber-600 dark:text-amber-400" />
                             <span>
-                              No active <strong>{getPlatformMeta(activePlat).name}</strong> account is connected yet — connect it under Integrations to send &amp; receive live messages.
+                              {isViewer ? (
+                                <>
+                                  No active <strong>{getPlatformMeta(activePlat).name}</strong> account is connected yet — ask an Administrator to connect it.
+                                </>
+                              ) : (
+                                <>
+                                  No active <strong>{getPlatformMeta(activePlat).name}</strong> account is connected yet — connect it under Integrations to send &amp; receive live messages.
+                                </>
+                              )}
                             </span>
                           </span>
                         </div>
@@ -3620,7 +3670,9 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     <div className="flex items-end justify-end" role="status" aria-live="polite">
                       <div className="px-3.5 py-2.5 rounded-2xl rounded-br-sm bg-[#EEFFDE]/95 dark:bg-[#2B5278]/95 text-xs text-neutral-700 dark:text-sky-100 shadow-sm inline-flex items-center gap-2">
                         <span className="text-[11px] font-medium">
-                          {initiatingSession?.label || 'Userbot'} typing
+                          {isViewer
+                            ? 'Sending reply'
+                            : `${initiatingSession?.label || 'Userbot'} typing`}
                         </span>
                         <TypingDots dotClass="bg-emerald-600 dark:bg-sky-300" />
                       </div>
@@ -4299,7 +4351,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     <Globe2 className="w-8 h-8 mb-1 stroke-1" />
                     <p>
                       {isModerator || isViewer
-                        ? 'No assigned conversations yet. Ask an Admin or Editor to assign threads to you.'
+                        ? 'Select a conversation or start a new Live Chat to begin replying.'
                         : 'Select an omnichannel conversation to start chatting.'}
                     </p>
                   </>
@@ -4360,6 +4412,8 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                               ? ` · ${activeContact.platformConnectionLabel}`
                               : ''
                           }`
+                        : isViewer
+                        ? 'Telegram'
                         : initiatingSession?.label || 'Userbot #1'}
                     </span>
                     {canAssignContacts && onUpdateContact && (

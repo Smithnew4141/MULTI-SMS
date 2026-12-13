@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { UserAccount } from '../types';
 import { translations, SupportedLanguage } from '../translations';
+import { canAccessWorkspaceTab, ROLE_LABELS } from '../utils/rbac';
 
 export type TabId =
   | 'dashboard'
@@ -50,11 +51,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogout,
   width,
 }) => {
+  if (currentUser.role === 'member') {
+    return null;
+  }
+
   const t = translations.en;
 
   const allNavItems: { id: TabId; label: string; icon: React.ElementType; badge?: string | number }[] = [
     { id: 'dashboard', label: t.dashboard, icon: LayoutDashboard },
-    { id: 'campaigns', label: 'Broadcast', icon: Send, badge: activeCampaignCount },
+    { id: 'campaigns', label: 'Broadcast & Campaigns', icon: Send, badge: activeCampaignCount },
     { id: 'integrations', label: 'Integrations', icon: PlugZap },
     { id: 'phone_filter', label: 'Filtering contacts', icon: PhoneCall },
     {
@@ -74,31 +79,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'audit_logs', label: 'Activity & Audit Logs', icon: FileText },
   ];
 
-  // Strict RBAC Navigation Rules:
-  // 1. Admin: Full Access (all active modules + Live Chat + Admin provisioning)
-  // 2. Editor: Everything except Executive Dashboard (includes Live Chat)
-  // 3. Moderator: Broadcast & contact filtering (Live Chat blocked & hidden)
-  // 4. Viewer: Dashboard overview only (Live Chat blocked & hidden)
-  const navItems = allNavItems.filter((item) => {
-    if (currentUser.role === 'admin') return true;
-    if (currentUser.role === 'editor') return item.id !== 'dashboard';
-    if (currentUser.role === 'moderator') {
-      return item.id === 'campaigns' || item.id === 'phone_filter';
-    }
-    if (currentUser.role === 'viewer') {
-      return item.id === 'dashboard';
-    }
-    return false;
-  });
+  // Strict Role Permission Matrix Navigation:
+  // Super Admin & Admin: Full / Limited Website Settings + Team + Integrations + Operations + Live Chat
+  // Editor: Integrations (Assigned) + Campaigns/Broadcast + Contacts + Filtering + Live Chat
+  // Moderator: Campaigns/Broadcast + Contacts + Filtering + Live Chat
+  // Member: Live Chat & Fullscreen Chat only
+  const navItems = allNavItems.filter((item) => canAccessWorkspaceTab(currentUser, item.id));
 
-  const roleTitle =
-    currentUser.role === 'admin'
-      ? 'Admin Console'
-      : currentUser.role === 'moderator'
-      ? 'Moderator Console'
-      : currentUser.role === 'editor'
-      ? 'Editor Console'
-      : 'Viewer Console';
+  const roleTitle = `${ROLE_LABELS[currentUser.role] || 'Member'} Console`;
 
   return (
     <aside

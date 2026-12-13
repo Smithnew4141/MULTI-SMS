@@ -34,6 +34,7 @@ const PUBLIC_API_PREFIXES = [
   '/api/auth/signup-request',
   '/api/auth/signup-status',
   '/api/auth/one-click-login',
+  '/api/auth/admin-password-reset',
 ];
 
 const getActiveAuthToken = (): string => {

@@ -36,20 +36,35 @@ import {
   UserAccountStatus,
   UserRole,
 } from '../types';
+import {
+  ALL_ASSIGNABLE_PLATFORMS,
+  DEFAULT_EDITOR_ASSIGNED_PLATFORMS,
+  MatrixAccessLevel,
+  ROLE_LABELS,
+  ROLE_PERMISSION_MATRIX,
+  USER_ROLES,
+  canManageTeam,
+  canModifyUser,
+  getEffectiveAssignedPlatforms,
+} from '../utils/rbac';
 
 export interface CreateTeamUserPayload {
   name: string;
   username: string;
   password: string;
   email: string;
-  role: 'admin' | 'moderator' | 'editor' | 'viewer';
+  role: 'admin' | 'moderator' | 'editor' | 'member';
   department: string;
+  permissions?: { chatHistory?: boolean };
+  assignedPlatforms?: MessagingPlatform[];
 }
 
 export interface UpdateTeamUserPayload {
-  role?: 'admin' | 'moderator' | 'editor' | 'viewer';
+  role?: 'admin' | 'moderator' | 'editor' | 'member';
   status?: UserAccountStatus;
   password?: string;
+  permissions?: { chatHistory?: boolean };
+  assignedPlatforms?: MessagingPlatform[];
 }
 
 export interface UpdateAdminCredentialsPayload {
@@ -75,7 +90,11 @@ interface RoleManagementViewProps {
   onDeleteUser: (userId: string) => Promise<{ ok: boolean; error?: string }>;
   onApproveSignup: (
     requestId: string,
-    role: 'admin' | 'moderator' | 'editor' | 'viewer'
+    role: 'admin' | 'moderator' | 'editor' | 'member',
+    options?: {
+      permissions?: { chatHistory?: boolean };
+      assignedPlatforms?: MessagingPlatform[];
+    }
   ) => Promise<{ ok: boolean; error?: string }>;
   onRejectSignup: (requestId: string) => Promise<{ ok: boolean; error?: string }>;
   onUpdateAdminCredentials: (payload: UpdateAdminCredentialsPayload) => Promise<{ ok: boolean; error?: string }>;
@@ -132,8 +151,10 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
 
   const [requestFilter, setRequestFilter] = useState<'pending' | 'all'>('pending');
   const [approvalRoles, setApprovalRoles] = useState<
-    Record<string, 'admin' | 'moderator' | 'editor' | 'viewer'>
+    Record<string, 'admin' | 'moderator' | 'editor' | 'member'>
   >({});
+  const [approvalChatHistory, setApprovalChatHistory] = useState<Record<string, boolean>>({});
+  const [approvalPlatforms, setApprovalPlatforms] = useState<Record<string, MessagingPlatform[]>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Admin credential update state
@@ -191,7 +212,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   const [selectedDistRoles, setSelectedDistRoles] = useState<UserRole[]>(
     moderatorRouting.targetRoles && moderatorRouting.targetRoles.length > 0
       ? moderatorRouting.targetRoles
-      : ['viewer', 'moderator', 'editor', 'admin']
+      : ['member', 'moderator', 'editor', 'admin']
   );
   const [routingFeedback, setRoutingFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -200,17 +221,22 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
   const [newFullName, setNewFullName] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [newRole, setNewRole] = useState<'admin' | 'moderator' | 'editor' | 'viewer'>('moderator');
+  const [newRole, setNewRole] = useState<'admin' | 'moderator' | 'editor' | 'member'>('moderator');
   const [newEmail, setNewEmail] = useState('');
   const [newDepartment, setNewDepartment] = useState('Customer Support & Inbox');
+  const [newChatHistoryAllowed, setNewChatHistoryAllowed] = useState(false);
+  const [newAssignedPlatforms, setNewAssignedPlatforms] = useState<MessagingPlatform[]>([
+    ...DEFAULT_EDITOR_ASSIGNED_PLATFORMS,
+  ]);
   const [showPassword, setShowPassword] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const isAdmin = currentUser.role === 'admin';
-  const isTeamManager = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const isSuperAdmin = currentUser.role === 'super_admin';
+  const isAdmin = isSuperAdmin || currentUser.role === 'admin';
+  const isTeamManager = canManageTeam(currentUser);
 
-  // Strict Admin & Editor access guard
+  // Strict Super Admin & Admin access guard (Create Admin/Editor/Moderator = No for Editor, Moderator, Member)
   if (!isTeamManager) {
     return (
       <div className="max-w-xl mx-auto mt-12 p-6 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-white dark:bg-neutral-900 text-center space-y-3 shadow-sm">
@@ -219,7 +245,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
           Authorization Required
         </h2>
         <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
-          User Role Management, account approvals, and user provisioning are restricted to Administrators and Editors.
+          User Role Management, account approvals, and user provisioning are restricted strictly to Super Admin and Admin accounts.
         </p>
       </div>
     );
@@ -301,6 +327,15 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
       email: newEmail.trim() || `${cleanUsername}@telepulse.enterprise`,
       role: newRole,
       department: newDepartment.trim() || 'Customer Support & Inbox',
+      ...(newRole === 'editor'
+        ? {
+            permissions: { chatHistory: newChatHistoryAllowed },
+            assignedPlatforms:
+              newAssignedPlatforms.length > 0
+                ? newAssignedPlatforms
+                : [...DEFAULT_EDITOR_ASSIGNED_PLATFORMS],
+          }
+        : {}),
     });
     setCreating(false);
 
@@ -315,7 +350,9 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     setNewUsername('');
     setNewPassword('');
     setNewEmail('');
-    showToast(`Created approved team account @${cleanUsername} (${newRole}).`);
+    setNewChatHistoryAllowed(false);
+    setNewAssignedPlatforms([...DEFAULT_EDITOR_ASSIGNED_PLATFORMS]);
+    showToast(`Created approved team account @${cleanUsername} (${ROLE_LABELS[newRole]}).`);
   };
 
   const handleResetPasswordSubmit = async (e: React.FormEvent) => {
@@ -352,56 +389,39 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
     assignableTeam[0]?.id ||
     '';
 
-  const capabilities = [
-    {
-      name: 'Create Administrators & Full System Control',
-      admin: true,
-      moderator: false,
-      editor: false,
-      viewer: false,
-      ruleText: 'Only Administrators can create/manage Admin accounts, reset Root Admin credentials, or view Executive Dashboard',
-    },
-    {
-      name: 'Authorization Management & User Provisioning (Non-Admin)',
-      admin: true,
-      moderator: false,
-      editor: true,
-      viewer: false,
-      ruleText: 'Admin & Editor can approve signups and provision/manage Editor, Moderator & Viewer accounts',
-    },
-    {
-      name: 'Live Customer Chats & Instant Replies',
-      admin: true,
-      moderator: false,
-      editor: true,
-      viewer: false,
-      ruleText: 'Restricted strictly to Administrators and Editors; hidden and blocked for Moderators & Viewers',
-    },
-    {
-      name: 'Bulk Campaigns, Phone Filtering & Telegram Verification',
-      admin: true,
-      moderator: true,
-      editor: true,
-      viewer: false,
-      ruleText: 'Moderators, Editors & Admins can run bulk campaigns, phone filtering, and Telegram checks',
-    },
-    {
-      name: 'Multi-API Dispatch, Contact Lists & CRM Directories',
-      admin: true,
-      moderator: false,
-      editor: true,
-      viewer: false,
-      ruleText: 'Editors & Admins manage Multi-API Hub, contact lists, imports, and CRM directories',
-    },
-    {
-      name: 'WordPress, Cloud Storage & Audit Logs',
-      admin: true,
-      moderator: false,
-      editor: true,
-      viewer: false,
-      ruleText: 'Available to Editors and Administrators',
-    },
-  ];
+  const renderMatrixBadge = (val: MatrixAccessLevel) => {
+    switch (val) {
+      case 'Full':
+        return (
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+            Full
+          </span>
+        );
+      case 'Yes':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+            Yes
+          </span>
+        );
+      case 'Limited':
+      case 'Rules':
+      case 'Control':
+      case 'Assigned':
+      case 'Permission':
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+            {val}
+          </span>
+        );
+      case 'No':
+      default:
+        return (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium text-neutral-400 dark:text-neutral-500">
+            No
+          </span>
+        );
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -413,7 +433,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
               User Role Management, Approvals &amp; Access Security
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
-              {isAdmin ? 'Admin Full Control' : 'Editor Team Access'}
+              {isSuperAdmin ? 'Super Admin Full Control' : 'Admin Team & Operations Control'}
             </span>
             {pendingRequests.length > 0 && (
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300">
@@ -461,8 +481,8 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         </div>
       )}
 
-      {/* Administrator Google AI Studio Link & ID/Password Panel (Admin Only) */}
-      {isAdmin && (
+      {/* Super Admin Google AI Studio Link & ID/Password Panel (Super Admin Only) */}
+      {isSuperAdmin && (
       <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-white dark:bg-neutral-900 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 bg-amber-50/50 dark:bg-amber-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -792,60 +812,119 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                   </div>
 
                   {reqItem.status === 'pending' ? (
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <select
-                        value={selectedRole}
-                        onChange={(e) =>
-                          setApprovalRoles((prev) => ({
-                            ...prev,
-                            [reqItem.id]: e.target.value as 'admin' | 'moderator' | 'editor' | 'viewer',
-                          }))
-                        }
-                        className="text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-medium"
-                      >
-                        <option value="viewer">Approve as Viewer</option>
-                        <option value="moderator">Approve as Moderator</option>
-                        <option value="editor">Approve as Editor</option>
-                        {isAdmin && <option value="admin">Approve as Administrator</option>}
-                      </select>
-
-                      <button
-                        type="button"
-                        disabled={busyId === reqItem.id}
-                        onClick={async () => {
-                          setBusyId(reqItem.id);
-                          const res = await onApproveSignup(reqItem.id, selectedRole);
-                          setBusyId(null);
-                          if (res.ok) {
-                            showToast(`Approved @${reqItem.username} as ${selectedRole}.`);
-                          } else {
-                            setActionError(res.error || 'Failed to approve application.');
+                    <div className="flex flex-col items-end gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={selectedRole}
+                          onChange={(e) =>
+                            setApprovalRoles((prev) => ({
+                              ...prev,
+                              [reqItem.id]: e.target.value as 'admin' | 'moderator' | 'editor' | 'member',
+                            }))
                           }
-                        }}
-                        className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
-                      >
-                        <UserCheck className="w-3.5 h-3.5" />
-                        <span>Approve</span>
-                      </button>
+                          className="text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-medium"
+                        >
+                          <option value="member">Approve as Member</option>
+                          <option value="moderator">Approve as Moderator</option>
+                          <option value="editor">Approve as Editor</option>
+                          {isSuperAdmin && <option value="admin">Approve as Admin</option>}
+                        </select>
 
-                      <button
-                        type="button"
-                        disabled={busyId === reqItem.id}
-                        onClick={async () => {
-                          setBusyId(reqItem.id);
-                          const res = await onRejectSignup(reqItem.id);
-                          setBusyId(null);
-                          if (res.ok) {
-                            showToast(`Declined signup request for @${reqItem.username}.`);
-                          } else {
-                            setActionError(res.error || 'Failed to decline application.');
-                          }
-                        }}
-                        className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50"
-                      >
-                        <UserX className="w-3.5 h-3.5" />
-                        <span>Decline</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={busyId === reqItem.id}
+                          onClick={async () => {
+                            setBusyId(reqItem.id);
+                            const editorPlats =
+                              approvalPlatforms[reqItem.id] || [...DEFAULT_EDITOR_ASSIGNED_PLATFORMS];
+                            const res = await onApproveSignup(
+                              reqItem.id,
+                              selectedRole,
+                              selectedRole === 'editor'
+                                ? {
+                                    permissions: { chatHistory: Boolean(approvalChatHistory[reqItem.id]) },
+                                    assignedPlatforms: editorPlats,
+                                  }
+                                : undefined
+                            );
+                            setBusyId(null);
+                            if (res.ok) {
+                              showToast(`Approved @${reqItem.username} as ${ROLE_LABELS[selectedRole]}.`);
+                            } else {
+                              setActionError(res.error || 'Failed to approve application.');
+                            }
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>Approve</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyId === reqItem.id}
+                          onClick={async () => {
+                            setBusyId(reqItem.id);
+                            const res = await onRejectSignup(reqItem.id);
+                            setBusyId(null);
+                            if (res.ok) {
+                              showToast(`Declined signup request for @${reqItem.username}.`);
+                            } else {
+                              setActionError(res.error || 'Failed to decline application.');
+                            }
+                          }}
+                          className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-50"
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>Decline</span>
+                        </button>
+                      </div>
+
+                      {selectedRole === 'editor' && (
+                        <div className="p-2.5 rounded-lg border border-cyan-200 dark:border-cyan-900/50 bg-cyan-50/50 dark:bg-cyan-950/20 text-[11px] space-y-1.5 max-w-md">
+                          <label className="flex items-center gap-1.5 font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(approvalChatHistory[reqItem.id])}
+                              onChange={(e) =>
+                                setApprovalChatHistory((prev) => ({
+                                  ...prev,
+                                  [reqItem.id]: e.target.checked,
+                                }))
+                              }
+                              className="accent-cyan-600"
+                            />
+                            <span>Grant Chat History Access (Permission)</span>
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] text-neutral-500 mr-1">Assigned Platforms:</span>
+                            {ALL_ASSIGNABLE_PLATFORMS.map((plat) => {
+                              const currentPlats =
+                                approvalPlatforms[reqItem.id] || DEFAULT_EDITOR_ASSIGNED_PLATFORMS;
+                              const checked = currentPlats.includes(plat);
+                              return (
+                                <button
+                                  key={plat}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = checked
+                                      ? currentPlats.filter((p) => p !== plat)
+                                      : [...currentPlats, plat];
+                                    setApprovalPlatforms((prev) => ({ ...prev, [reqItem.id]: next }));
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                                    checked
+                                      ? 'bg-cyan-600 text-white border-cyan-600'
+                                      : 'bg-white dark:bg-neutral-900 text-neutral-500 border-neutral-300 dark:border-neutral-700'
+                                  }`}
+                                >
+                                  {plat.replace('_', ' ')}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="text-[11px] text-neutral-400 font-mono">
@@ -1226,17 +1305,18 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
 
         <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
           {allUsers.map((user) => {
-            const isRootAdmin = user.id === 'usr_admin';
+            const isRootAdmin = user.id === 'usr_admin' || user.role === 'super_admin';
             const isSelf = user.id === currentUser.id;
-            const isRestrictedForEditor = !isAdmin && user.role === 'admin';
-            const lockAccountControls = isRootAdmin || isSelf || isRestrictedForEditor;
+            const lockAccountControls = isRootAdmin || isSelf || !canModifyUser(currentUser, user.role);
             const isSuspended = user.status === 'suspended';
             const isUserOnline = Boolean(user.isOnline || isSelf);
+            const editorAssignedPlats = user.role === 'editor' ? getEffectiveAssignedPlatforms(user) : [];
             return (
               <div
                 key={user.id}
-                className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-neutral-50/50 dark:hover:bg-neutral-800/40 transition-colors"
+                className="p-4 flex flex-col gap-3 hover:bg-neutral-50/50 dark:hover:bg-neutral-800/40 transition-colors"
               >
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <div className="relative shrink-0">
                     <img
@@ -1300,7 +1380,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   {lockAccountControls ? (
                     <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-1 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400">
-                      {user.role}{isRootAdmin ? ' (root)' : isSelf ? ' (you)' : ''}
+                      {ROLE_LABELS[user.role] || user.role}{isRootAdmin ? ' (root)' : isSelf ? ' (you)' : ''}
                     </span>
                   ) : (
                     <>
@@ -1308,19 +1388,19 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                         value={user.role}
                         disabled={busyId === user.id}
                         onChange={async (e) => {
-                          const nextRole = e.target.value as 'admin' | 'moderator' | 'editor' | 'viewer';
+                          const nextRole = e.target.value as 'admin' | 'moderator' | 'editor' | 'member';
                           setBusyId(user.id);
                           const res = await onUpdateUser(user.id, { role: nextRole });
                           setBusyId(null);
-                          if (res.ok) showToast(`Updated @${user.username} role to ${nextRole}.`);
+                          if (res.ok) showToast(`Updated @${user.username} role to ${ROLE_LABELS[nextRole]}.`);
                           else setActionError(res.error || 'Failed to update role.');
                         }}
                         className="text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-800 dark:text-neutral-200 font-semibold"
                       >
-                        {isAdmin && <option value="admin">Administrator</option>}
+                        {isSuperAdmin && <option value="admin">Admin</option>}
                         <option value="editor">Editor</option>
                         <option value="moderator">Moderator</option>
-                        <option value="viewer">Viewer</option>
+                        <option value="member">Member</option>
                       </select>
 
                       <button
@@ -1382,6 +1462,74 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                     </>
                   )}
                 </div>
+                </div>
+
+                {user.role === 'editor' && !lockAccountControls && (
+                  <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={busyId === user.id}
+                        checked={Boolean(user.permissions?.chatHistory)}
+                        onChange={async (e) => {
+                          const enabled = e.target.checked;
+                          setBusyId(user.id);
+                          const res = await onUpdateUser(user.id, {
+                            permissions: { chatHistory: enabled },
+                          });
+                          setBusyId(null);
+                          if (res.ok) {
+                            showToast(
+                              `${enabled ? 'Granted' : 'Revoked'} Chat History permission for @${user.username}.`
+                            );
+                          } else {
+                            setActionError(res.error || 'Failed to update Editor Chat History permission.');
+                          }
+                        }}
+                        className="accent-cyan-600"
+                      />
+                      <span>Chat History Permission ({user.permissions?.chatHistory ? 'Enabled' : 'Disabled'})</span>
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-neutral-500 mr-1">Assigned Platforms:</span>
+                      {ALL_ASSIGNABLE_PLATFORMS.map((plat) => {
+                        const active = editorAssignedPlats.includes(plat);
+                        return (
+                          <button
+                            key={plat}
+                            type="button"
+                            disabled={busyId === user.id}
+                            onClick={async () => {
+                              const next = active
+                                ? editorAssignedPlats.filter((p) => p !== plat)
+                                : [...editorAssignedPlats, plat];
+                              if (next.length === 0) {
+                                setActionError('Editor must retain at least 1 assigned platform.');
+                                return;
+                              }
+                              setBusyId(user.id);
+                              const res = await onUpdateUser(user.id, { assignedPlatforms: next });
+                              setBusyId(null);
+                              if (res.ok) {
+                                showToast(`Updated assigned platforms for @${user.username}.`);
+                              } else {
+                                setActionError(res.error || 'Failed to update assigned platforms.');
+                              }
+                            }}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                              active
+                                ? 'bg-cyan-600 text-white border-cyan-600'
+                                : 'bg-white dark:bg-neutral-950 text-neutral-500 border-neutral-300 dark:border-neutral-700 hover:border-cyan-400'
+                            }`}
+                          >
+                            {plat.replace('_', ' ')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -1399,7 +1547,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
               </h2>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-              Admins &amp; Editors can assign or distribute contacts across Viewers, Moderators, Editors, and Admins for Shared Inbox responses.
+              Super Admins &amp; Admins can assign or distribute contacts across Member, Moderator, Editor, and Admin accounts for Shared Inbox Live Chat responses.
             </p>
           </div>
 
@@ -1483,7 +1631,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
             <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 mr-1">
               Distribution Role Pool:
             </span>
-            {(['viewer', 'moderator', 'editor', 'admin'] as UserRole[]).map((roleKey) => {
+            {(['member', 'moderator', 'editor', 'admin'] as UserRole[]).map((roleKey) => {
               const count = assignableTeam.filter((u) => u.role === roleKey).length;
               const checked = selectedDistRoles.includes(roleKey);
               return (
@@ -1631,60 +1779,54 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
         </div>
       </div>
 
-      {/* Role Capabilities Matrix */}
+      {/* 2. Role Permission Matrix (Matches Exact 5-Role Policy) */}
       <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-neutral-200 dark:border-neutral-800">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
-            Role Capabilities Matrix
+        <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+            Role Permission Matrix
           </h2>
+          <span className="text-[11px] text-neutral-400">
+            Active Enforcement across Website Settings, Integrations, Campaigns, Contacts, Filtering, Broadcast &amp; Live Chat
+          </span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-neutral-400">
+            <thead className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400">
               <tr>
-                <th className="py-2.5 px-4">Rule / Permission</th>
-                <th className="py-2.5 px-4 text-center font-bold text-amber-600 dark:text-amber-400">Admin</th>
-                <th className="py-2.5 px-4 text-center font-bold text-purple-600 dark:text-purple-400">Moderator</th>
-                <th className="py-2.5 px-4 text-center font-bold text-sky-600 dark:text-sky-400">Editor</th>
-                <th className="py-2.5 px-4 text-center font-bold text-emerald-600 dark:text-emerald-400">Viewer</th>
+                <th className="py-2.5 px-4 font-semibold">Features</th>
+                {USER_ROLES.map((roleKey) => (
+                  <th
+                    key={roleKey}
+                    className={`py-2.5 px-3 text-center font-bold whitespace-nowrap ${
+                      roleKey === 'super_admin'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : roleKey === 'admin'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : roleKey === 'editor'
+                        ? 'text-cyan-600 dark:text-cyan-400'
+                        : roleKey === 'moderator'
+                        ? 'text-purple-600 dark:text-purple-400'
+                        : 'text-sky-600 dark:text-sky-400'
+                    }`}
+                  >
+                    {ROLE_LABELS[roleKey]}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/60 font-normal">
-              {capabilities.map((cap, i) => (
-                <tr key={i} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/40">
+              {ROLE_PERMISSION_MATRIX.map((row) => (
+                <tr key={row.key} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/40">
                   <td className="py-3 px-4 text-neutral-800 dark:text-neutral-200">
-                    <div className="font-semibold">{cap.name}</div>
-                    <div className="text-[10px] text-neutral-400 mt-0.5">{cap.ruleText}</div>
+                    <div className="font-semibold">{row.feature}</div>
+                    <div className="text-[10px] text-neutral-400 mt-0.5">{row.description}</div>
                   </td>
-                  <td className="py-3 px-4 text-center">
-                    {cap.admin ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 mx-auto" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-neutral-300 dark:text-neutral-700 mx-auto" />
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-center">
-                    {cap.moderator ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 mx-auto" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-neutral-300 dark:text-neutral-700 mx-auto" />
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-center">
-                    {cap.editor ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 mx-auto" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-neutral-300 dark:text-neutral-700 mx-auto" />
-                    )}
-                  </td>
-                  <td className="py-3 px-4 text-center">
-                    {cap.viewer ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-500 mx-auto" />
-                    ) : (
-                      <XCircle className="w-4 h-4 text-neutral-300 dark:text-neutral-700 mx-auto" />
-                    )}
-                  </td>
+                  {USER_ROLES.map((roleKey) => (
+                    <td key={roleKey} className="py-3 px-3 text-center whitespace-nowrap">
+                      {renderMatrixBadge(row.values[roleKey])}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -1783,26 +1925,68 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                 <select
                   value={newRole}
                   onChange={(e) =>
-                    setNewRole(e.target.value as 'admin' | 'moderator' | 'editor' | 'viewer')
+                    setNewRole(e.target.value as 'admin' | 'moderator' | 'editor' | 'member')
                   }
                   className="w-full text-xs px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-semibold"
                 >
-                  {isAdmin && (
+                  {isSuperAdmin && (
                     <option value="admin">
-                      Administrator — Full control &amp; can create new admins
+                      Admin — Limited website settings, integration rules, team (Editor/Moderator) &amp; control ops
                     </option>
                   )}
                   <option value="editor">
-                    Editor — Team provisioning, live chat, campaigns, multi-API, WordPress, cloud &amp; audit logs
+                    Editor — Assigned platform integrations, campaigns, contacts, filtering, broadcast &amp; live chat
                   </option>
                   <option value="moderator">
-                    Moderator — Live chats, instant replies, bulk campaigns &amp; phone verification
+                    Moderator — Campaigns, contacts, filtering, broadcast, live chat, chat history &amp; fullscreen chat
                   </option>
-                  <option value="viewer">
-                    Viewer — Full-screen customer live chat only
+                  <option value="member">
+                    Member — Live chat &amp; fullscreen chat only
                   </option>
                 </select>
               </div>
+
+              {newRole === 'editor' && (
+                <div className="p-3 rounded-xl border border-cyan-200 dark:border-cyan-900/50 bg-cyan-50/50 dark:bg-cyan-950/20 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newChatHistoryAllowed}
+                      onChange={(e) => setNewChatHistoryAllowed(e.target.checked)}
+                      className="accent-cyan-600"
+                    />
+                    <span>Grant Chat History Access (Permission)</span>
+                  </label>
+                  <div>
+                    <div className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 mb-1">
+                      Assigned Platforms (Editor Scope)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ALL_ASSIGNABLE_PLATFORMS.map((plat) => {
+                        const checked = newAssignedPlatforms.includes(plat);
+                        return (
+                          <button
+                            key={plat}
+                            type="button"
+                            onClick={() => {
+                              setNewAssignedPlatforms((prev) =>
+                                checked ? prev.filter((p) => p !== plat) : [...prev, plat]
+                              );
+                            }}
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold border transition-colors ${
+                              checked
+                                ? 'bg-cyan-600 text-white border-cyan-600'
+                                : 'bg-white dark:bg-neutral-900 text-neutral-500 border-neutral-300 dark:border-neutral-700'
+                            }`}
+                          >
+                            {plat.replace('_', ' ')}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

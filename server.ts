@@ -14621,7 +14621,7 @@ app.get('/api/auth/public-config', (_req: Request, res: Response) => {
   });
 });
 
-// Backend Admin Login requiring Email Address + Username + Password
+// Backend Admin Login requiring Email Address + Username + Password (supports Super Admin & approved Admin accounts)
 app.post('/api/auth/admin-login', authRateLimiter, (req: Request, res: Response) => {
   const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
   const cleanUsername = normalizeUsername(req.body?.username);
@@ -14637,16 +14637,32 @@ app.post('/api/auth/admin-login', authRateLimiter, (req: Request, res: Response)
     return res.status(400).json({ success: false, error: passCheck.error });
   }
 
-  const emailMatches = cleanEmail === authStore.admin.email.toLowerCase();
-  const usernameMatches =
-    cleanUsername === authStore.admin.username.toLowerCase() ||
-    cleanUsername === authStore.admin.id.toLowerCase();
+  const matchesPrimarySuperAdmin =
+    cleanEmail === authStore.admin.email.toLowerCase() &&
+    (cleanUsername === authStore.admin.username.toLowerCase() ||
+      cleanUsername === authStore.admin.id.toLowerCase());
 
-  if (!emailMatches || !usernameMatches) {
+  const matchedAdminUser = matchesPrimarySuperAdmin
+    ? authStore.admin
+    : authStore.users.find(
+        (u) =>
+          normalizeUserRole(u.role) === 'admin' &&
+          u.email.toLowerCase() === cleanEmail &&
+          (u.username.toLowerCase() === cleanUsername || u.id.toLowerCase() === cleanUsername)
+      );
+
+  if (!matchedAdminUser) {
     return res.status(401).json({ success: false, error: 'Invalid Administrator email, username, or password.' });
   }
 
-  if (!isAdminPasswordConfigured(authStore)) {
+  if (matchedAdminUser.status !== 'approved') {
+    return res.status(403).json({
+      success: false,
+      error: 'This Administrator account has been suspended by the Super Admin.',
+    });
+  }
+
+  if (matchedAdminUser.id === authStore.admin.id && !isAdminPasswordConfigured(authStore)) {
     return res.status(403).json({
       success: false,
       error: 'Administrator password has not been set yet.',
@@ -14655,20 +14671,586 @@ app.post('/api/auth/admin-login', authRateLimiter, (req: Request, res: Response)
 
   const hashValid = verifyPasswordHash(
     passCheck.password,
-    authStore.admin.passwordHash,
-    authStore.admin.passwordSalt
+    matchedAdminUser.passwordHash,
+    matchedAdminUser.passwordSalt
   );
   if (!hashValid) {
     return res.status(401).json({ success: false, error: 'Invalid Administrator email, username, or password.' });
   }
 
-  markUserOnline(authStore.admin.id);
-  const token = signAuthToken(authStore.admin);
+  markUserOnline(matchedAdminUser.id);
+  const token = signAuthToken(matchedAdminUser);
   return res.json({
     success: true,
     token,
-    user: sanitizeUser(authStore.admin),
-    adminPasswordConfigured: true,
+    user: sanitizeUser(matchedAdminUser),
+    adminPasswordConfigured: isAdminPasswordConfigured(authStore),
+  });
+});
+
+// ==========================================
+// Super Admin & Admin Password Recovery (Strict Role Gate + Registered Email Verification)
+// ==========================================
+interface AdminPasswordResetChallenge {
+  codeHmac: string;
+  uid: string;
+  email: string;
+  expiresAt: number;
+  attempts: number;
+  sentAt: number;
+}
+
+const ADMIN_RESET_CODE_TTL_MS = 10 * 60 * 1000;
+const ADMIN_RESET_RESEND_COOLDOWN_MS = 30 * 1000;
+const ADMIN_RESET_MAX_ATTEMPTS = 5;
+const adminPasswordResetChallenges = new Map<string, AdminPasswordResetChallenge>();
+
+function maskUsernameForHint(username: string): string {
+  const clean = String(username || '').trim();
+  if (clean.length <= 2) return `${clean[0] || '*'}*`;
+  if (clean.length <= 4) return `${clean[0]}${'*'.repeat(clean.length - 2)}${clean[clean.length - 1]}`;
+  return `${clean.slice(0, 2)}${'*'.repeat(Math.min(6, clean.length - 4))}${clean.slice(-2)}`;
+}
+
+function maskEmailForHint(email: string): string {
+  const [local = '', domain = ''] = String(email || '').trim().split('@');
+  if (!local || !domain) return '***';
+  const maskedLocal =
+    local.length <= 2
+      ? `${local[0] || '*'}*`
+      : `${local.slice(0, 2)}${'*'.repeat(Math.min(5, local.length - 2))}`;
+  return `${maskedLocal}@${domain}`;
+}
+
+function hashAdminResetCode(email: string, code: string): string {
+  return crypto
+    .createHmac('sha256', RUNTIME_SESSION_SECRET)
+    .update(`${email.toLowerCase()}:${code}`)
+    .digest('hex');
+}
+
+function signAdminResetToken(target: StoredAuthUser, verificationMethod: 'google_oauth' | 'email_code'): string {
+  const payload = {
+    purpose: 'admin_pwd_reset',
+    uid: target.id,
+    role: normalizeUserRole(target.role),
+    tv: target.tokenVersion || 1,
+    method: verificationMethod,
+    iat: Date.now(),
+    exp: Date.now() + ADMIN_RESET_CODE_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', RUNTIME_SESSION_SECRET).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyAdminResetToken(token: string): { target: StoredAuthUser; method: string } | null {
+  const cleanToken = String(token || '').trim();
+  const parts = cleanToken.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+
+  try {
+    const expectedSig = crypto.createHmac('sha256', RUNTIME_SESSION_SECRET).update(encoded).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expectedSig);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (payload?.purpose !== 'admin_pwd_reset') return null;
+    if (!payload?.uid || typeof payload.exp !== 'number' || payload.exp < Date.now()) return null;
+
+    const candidate =
+      payload.uid === authStore.admin.id
+        ? authStore.admin
+        : authStore.users.find((u) => u.id === payload.uid);
+    if (!candidate) return null;
+    if (candidate.status !== 'approved') return null;
+    const role = normalizeUserRole(candidate.role);
+    if (role !== 'super_admin' && role !== 'admin') return null;
+    if ((candidate.tokenVersion || 1) !== Number(payload.tv)) return null;
+
+    return { target: candidate, method: String(payload.method || 'email_code') };
+  } catch {
+    return null;
+  }
+}
+
+function resolveRecoverableAdminByEmail(cleanEmail: string): {
+  status: 'eligible' | 'forbidden_role' | 'suspended' | 'not_found';
+  target?: StoredAuthUser;
+  role?: AuthRole;
+} {
+  if (authStore.admin.email.toLowerCase() === cleanEmail) {
+    return { status: 'eligible', target: authStore.admin, role: 'super_admin' };
+  }
+
+  const matchedUser = authStore.users.find((u) => u.email.toLowerCase() === cleanEmail);
+  if (matchedUser) {
+    const role = normalizeUserRole(matchedUser.role);
+    if (role !== 'super_admin' && role !== 'admin') {
+      return { status: 'forbidden_role', role };
+    }
+    if (matchedUser.status !== 'approved') {
+      return { status: 'suspended', role };
+    }
+    return { status: 'eligible', target: matchedUser, role };
+  }
+
+  const pendingReq = authStore.signupRequests.find((r) => r.email.toLowerCase() === cleanEmail);
+  if (pendingReq) {
+    return { status: 'forbidden_role', role: normalizeUserRole(pendingReq.requestedRole) };
+  }
+
+  return { status: 'not_found' };
+}
+
+function resolveAdminTelegramRecoveryChat(target: StoredAuthUser): { botToken: string; chatId: string } | null {
+  const botSlots = getActiveBotSlotsForConsent();
+  const primaryBot = botSlots[0];
+  if (!primaryBot?.botToken) return null;
+
+  const role = normalizeUserRole(target.role);
+  const envChatId = String(process.env.ADMIN_TELEGRAM_CHAT_ID || '').trim();
+  if (role === 'super_admin' && /^-?\d{4,}$/.test(envChatId)) {
+    return { botToken: primaryBot.botToken, chatId: envChatId };
+  }
+
+  const adminHandle =
+    role === 'super_admin'
+      ? String(authStore.adminTelegramContact?.handle || '').replace(/^@+/, '').toLowerCase()
+      : '';
+  const targetHandle = String(target.username || '').replace(/^@+/, '').toLowerCase();
+
+  const subscriber = botRecoveryStore.subscribers.find((sub) => {
+    if (sub.optInStatus === 'opted_out' || !sub.chatId) return false;
+    const subHandle = String(sub.telegramUsername || '').replace(/^@+/, '').toLowerCase();
+    if (adminHandle && subHandle && subHandle === adminHandle) return true;
+    if (targetHandle && subHandle && subHandle === targetHandle) return true;
+    return false;
+  });
+
+  if (subscriber?.chatId) {
+    return { botToken: primaryBot.botToken, chatId: subscriber.chatId };
+  }
+  return null;
+}
+
+function isEmailCodeDeliveryConfigured(target: StoredAuthUser): boolean {
+  if (String(process.env.RESEND_API_KEY || '').trim()) return true;
+  if (String(process.env.EMAIL_WEBHOOK_URL || '').trim()) return true;
+  if (resolveAdminTelegramRecoveryChat(target)) return true;
+  return false;
+}
+
+async function dispatchAdminResetCode(
+  target: StoredAuthUser,
+  code: string
+): Promise<{ sent: boolean; channel?: 'email' | 'webhook' | 'telegram'; deliveryUnavailable?: boolean; error?: string }> {
+  const roleLabel = normalizeUserRole(target.role) === 'super_admin' ? 'Super Admin' : 'Admin';
+  const resendKey = String(process.env.RESEND_API_KEY || '').trim();
+
+  if (resendKey) {
+    try {
+      const fromEmail = String(process.env.RESEND_FROM_EMAIL || 'TelePulse Security <onboarding@resend.dev>').trim();
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [target.email],
+          subject: `TelePulse ${roleLabel} Password Recovery Code`,
+          text: `Your TelePulse ${roleLabel} verification code is: ${code}\n\nAccount Username: @${target.username}\nThis code expires in 10 minutes. If you did not request a password reset, please ignore this email.`,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (resp.ok) {
+        return { sent: true, channel: 'email' };
+      }
+      const errJson: any = await resp.json().catch(() => ({}));
+      return { sent: false, error: errJson?.message || `Email provider error (HTTP ${resp.status}).` };
+    } catch (err: any) {
+      return { sent: false, error: err?.message || 'Failed to send verification email.' };
+    }
+  }
+
+  const webhookUrl = String(process.env.EMAIL_WEBHOOK_URL || '').trim();
+  if (webhookUrl) {
+    const check = await validateExternalGatewayUrlAsync(webhookUrl);
+    if (!check.ok || !check.url) {
+      return { sent: false, error: check.error || 'Configured email webhook URL is invalid.' };
+    }
+    try {
+      const resp = await fetch(check.url.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'admin_password_reset',
+          role: normalizeUserRole(target.role),
+          email: target.email,
+          username: target.username,
+          code,
+          expiresInMinutes: 10,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (resp.ok) {
+        return { sent: true, channel: 'webhook' };
+      }
+      return { sent: false, error: `Email relay returned HTTP ${resp.status}.` };
+    } catch (err: any) {
+      return { sent: false, error: err?.message || 'Failed to reach configured email relay.' };
+    }
+  }
+
+  const tgTarget = resolveAdminTelegramRecoveryChat(target);
+  if (tgTarget) {
+    try {
+      const tgResult = await sendMessageViaBotApi(
+        tgTarget.botToken,
+        tgTarget.chatId,
+        `TelePulse ${roleLabel} Password Recovery\n\nVerification Code: ${code}\nAccount Username: @${target.username}\nValid for 10 minutes.`
+      );
+      if (tgResult.ok) {
+        return { sent: true, channel: 'telegram' };
+      }
+      return { sent: false, error: tgResult.error || 'Telegram bot could not deliver recovery code.' };
+    } catch (err: any) {
+      return { sent: false, error: err?.message || 'Failed to deliver recovery code via Telegram bot.' };
+    }
+  }
+
+  return { sent: false, deliveryUnavailable: true };
+}
+
+// Step 1: Check whether an email belongs to an eligible Super Admin or Admin account
+app.post('/api/auth/admin-password-reset/check-email', authRateLimiter, (req: Request, res: Response) => {
+  const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid registered email address.' });
+  }
+
+  const lookup = resolveRecoverableAdminByEmail(cleanEmail);
+  if (lookup.status === 'not_found') {
+    return res.status(404).json({
+      success: false,
+      error: 'No Super Admin or Admin account is registered with that email address.',
+    });
+  }
+  if (lookup.status === 'forbidden_role') {
+    return res.status(403).json({
+      success: false,
+      forbiddenRole: true,
+      error:
+        'Password recovery via email is restricted exclusively to Super Admin and Admin accounts. Standard team members must ask an Administrator to reset their password.',
+    });
+  }
+  if (lookup.status === 'suspended' || !lookup.target) {
+    return res.status(403).json({
+      success: false,
+      error: 'This Administrator account is currently suspended.',
+    });
+  }
+
+  const role = normalizeUserRole(lookup.target.role);
+  return res.json({
+    success: true,
+    eligible: true,
+    role,
+    roleLabel: role === 'super_admin' ? 'Super Admin' : 'Admin',
+    maskedUsername: maskUsernameForHint(lookup.target.username),
+    maskedEmail: maskEmailForHint(lookup.target.email),
+    googleVerificationAvailable: true,
+    emailCodeAvailable: isEmailCodeDeliveryConfigured(lookup.target),
+  });
+});
+
+// Step 2A: Verify ownership of registered Super Admin / Admin email via Google Sign-In
+app.post('/api/auth/admin-password-reset/verify-google', authRateLimiter, async (req: Request, res: Response) => {
+  const idToken = String(req.body?.idToken || '').trim();
+  const requestedEmail = String(req.body?.email || '').trim().toLowerCase();
+
+  if (!idToken) {
+    return res.status(400).json({ success: false, error: 'Google verification token is required.' });
+  }
+  if (requestedEmail && !isValidEmail(requestedEmail)) {
+    return res.status(400).json({ success: false, error: 'Invalid registered email address.' });
+  }
+
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) {
+    return res.status(500).json({ success: false, error: 'Authentication provider configuration is missing on server.' });
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    const verifyJson: any = await verifyRes.json().catch(() => ({}));
+    const fbUser = verifyJson?.users?.[0];
+    if (!verifyRes.ok || !fbUser) {
+      return res.status(401).json({ success: false, error: 'Could not verify Google account token.' });
+    }
+
+    const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
+    if (!fbUser.emailVerified || !verifiedEmail) {
+      return res.status(403).json({ success: false, error: 'Your Google account email is not verified.' });
+    }
+
+    if (requestedEmail && verifiedEmail !== requestedEmail) {
+      return res.status(403).json({
+        success: false,
+        error: `Signed-in Google account (${verifiedEmail}) does not match the registered email (${requestedEmail}).`,
+      });
+    }
+
+    const lookup = resolveRecoverableAdminByEmail(verifiedEmail);
+    if (lookup.status === 'not_found') {
+      return res.status(403).json({
+        success: false,
+        error: `Google account (${verifiedEmail}) is not registered to any Super Admin or Admin account.`,
+      });
+    }
+    if (lookup.status === 'forbidden_role') {
+      return res.status(403).json({
+        success: false,
+        forbiddenRole: true,
+        error: 'Password recovery via email is restricted exclusively to Super Admin and Admin accounts.',
+      });
+    }
+    if (lookup.status === 'suspended' || !lookup.target) {
+      return res.status(403).json({
+        success: false,
+        error: 'This Administrator account is currently suspended.',
+      });
+    }
+
+    const resetToken = signAdminResetToken(lookup.target, 'google_oauth');
+    return res.json({
+      success: true,
+      resetToken,
+      account: {
+        username: lookup.target.username,
+        name: lookup.target.name,
+        email: lookup.target.email,
+        role: normalizeUserRole(lookup.target.role),
+      },
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      success: false,
+      error: err?.message || 'Failed to verify Google account with identity provider.',
+    });
+  }
+});
+
+// Step 2B-1: Request a 6-digit verification code sent via configured out-of-band relay
+app.post('/api/auth/admin-password-reset/request-code', authRateLimiter, async (req: Request, res: Response) => {
+  const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Please enter a valid registered email address.' });
+  }
+
+  const lookup = resolveRecoverableAdminByEmail(cleanEmail);
+  if (lookup.status === 'not_found') {
+    return res.status(404).json({
+      success: false,
+      error: 'No Super Admin or Admin account is registered with that email address.',
+    });
+  }
+  if (lookup.status === 'forbidden_role') {
+    return res.status(403).json({
+      success: false,
+      forbiddenRole: true,
+      error: 'Password recovery via email is restricted exclusively to Super Admin and Admin accounts.',
+    });
+  }
+  if (lookup.status === 'suspended' || !lookup.target) {
+    return res.status(403).json({
+      success: false,
+      error: 'This Administrator account is currently suspended.',
+    });
+  }
+
+  const existing = adminPasswordResetChallenges.get(cleanEmail);
+  if (existing && Date.now() - existing.sentAt < ADMIN_RESET_RESEND_COOLDOWN_MS) {
+    const waitSeconds = Math.ceil((ADMIN_RESET_RESEND_COOLDOWN_MS - (Date.now() - existing.sentAt)) / 1000);
+    return res.status(429).json({
+      success: false,
+      error: `Please wait ${waitSeconds}s before requesting another verification code.`,
+    });
+  }
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  const dispatch = await dispatchAdminResetCode(lookup.target, code);
+
+  if (!dispatch.sent) {
+    if (dispatch.deliveryUnavailable) {
+      return res.status(422).json({
+        success: false,
+        deliveryUnavailable: true,
+        error:
+          'Outbound email delivery is not configured on this server. Please verify your registered email using Google Sign-In instead.',
+      });
+    }
+    return res.status(502).json({
+      success: false,
+      error: dispatch.error || 'Failed to deliver verification code.',
+    });
+  }
+
+  adminPasswordResetChallenges.set(cleanEmail, {
+    codeHmac: hashAdminResetCode(cleanEmail, code),
+    uid: lookup.target.id,
+    email: cleanEmail,
+    expiresAt: Date.now() + ADMIN_RESET_CODE_TTL_MS,
+    attempts: 0,
+    sentAt: Date.now(),
+  });
+
+  return res.json({
+    success: true,
+    channel: dispatch.channel || 'email',
+    expiresInSeconds: Math.floor(ADMIN_RESET_CODE_TTL_MS / 1000),
+    maskedDestination: maskEmailForHint(lookup.target.email),
+  });
+});
+
+// Step 2B-2: Verify 6-digit code and issue single-use reset token
+app.post('/api/auth/admin-password-reset/verify-code', authRateLimiter, (req: Request, res: Response) => {
+  const cleanEmail = String(req.body?.email || '').trim().toLowerCase();
+  const cleanCode = String(req.body?.code || '').replace(/\s+/g, '');
+
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    return res.status(400).json({ success: false, error: 'Registered email address is required.' });
+  }
+  if (!/^\d{6}$/.test(cleanCode)) {
+    return res.status(400).json({ success: false, error: 'Please enter the 6-digit verification code.' });
+  }
+
+  const challenge = adminPasswordResetChallenges.get(cleanEmail);
+  if (!challenge) {
+    return res.status(400).json({
+      success: false,
+      error: 'No active verification code found. Please request a new code.',
+    });
+  }
+  if (challenge.expiresAt < Date.now()) {
+    adminPasswordResetChallenges.delete(cleanEmail);
+    return res.status(400).json({
+      success: false,
+      error: 'Verification code has expired. Please request a new code.',
+    });
+  }
+
+  challenge.attempts += 1;
+  if (challenge.attempts > ADMIN_RESET_MAX_ATTEMPTS) {
+    adminPasswordResetChallenges.delete(cleanEmail);
+    return res.status(429).json({
+      success: false,
+      error: 'Too many incorrect attempts. Please request a new verification code.',
+    });
+  }
+
+  const expectedBuf = Buffer.from(challenge.codeHmac, 'hex');
+  const actualBuf = Buffer.from(hashAdminResetCode(cleanEmail, cleanCode), 'hex');
+  const codeMatches = expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+  if (!codeMatches) {
+    const remaining = Math.max(0, ADMIN_RESET_MAX_ATTEMPTS - challenge.attempts);
+    if (remaining === 0) {
+      adminPasswordResetChallenges.delete(cleanEmail);
+      return res.status(429).json({
+        success: false,
+        error: 'Too many incorrect verification attempts. Please request a new code.',
+      });
+    }
+    return res.status(401).json({
+      success: false,
+      error: `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+    });
+  }
+
+  adminPasswordResetChallenges.delete(cleanEmail);
+  const lookup = resolveRecoverableAdminByEmail(cleanEmail);
+  if (lookup.status !== 'eligible' || !lookup.target) {
+    return res.status(403).json({
+      success: false,
+      error: 'Account is no longer eligible for Administrator password recovery.',
+    });
+  }
+
+  const resetToken = signAdminResetToken(lookup.target, 'email_code');
+  return res.json({
+    success: true,
+    resetToken,
+    account: {
+      username: lookup.target.username,
+      name: lookup.target.name,
+      email: lookup.target.email,
+      role: normalizeUserRole(lookup.target.role),
+    },
+  });
+});
+
+// Step 3: Commit new password using verified single-use resetToken
+app.post('/api/auth/admin-password-reset/confirm', authRateLimiter, (req: Request, res: Response) => {
+  const { resetToken, newPassword } = req.body || {};
+  const verified = verifyAdminResetToken(String(resetToken || ''));
+  if (!verified) {
+    return res.status(401).json({
+      success: false,
+      error: 'Password reset session has expired or was already used. Please verify your email again.',
+    });
+  }
+
+  const passCheck = validatePasswordPolicy(newPassword);
+  if (!passCheck.ok || !passCheck.password) {
+    return res.status(400).json({ success: false, error: passCheck.error });
+  }
+
+  const { target, method } = verified;
+  const { hash, salt } = hashPassword(passCheck.password);
+  target.passwordHash = hash;
+  target.passwordSalt = salt;
+  target.tokenVersion = (target.tokenVersion || 1) + 1;
+
+  saveAuthStore(authStore);
+  adminPasswordResetChallenges.delete(target.email.toLowerCase());
+  markUserOnline(target.id);
+
+  try {
+    const roleLabel = normalizeUserRole(target.role) === 'super_admin' ? 'Super Admin' : 'Admin';
+    const entry: StoredAuditLogEntry = {
+      id: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      userId: target.id,
+      userName: target.name || target.username,
+      action: 'ADMIN_PASSWORD_RESET',
+      resource: 'Authentication Security',
+      details: `${roleLabel} (@${target.username}) reset password via verified ${method === 'google_oauth' ? 'Google email ownership' : '6-digit email verification code'}.`,
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      ipAddress: String(req.ip || '127.0.0.1').slice(0, 64),
+    };
+    crmStore.auditLogs = [entry, ...(crmStore.auditLogs || [])].slice(0, 500);
+    saveCrmStore();
+  } catch {}
+
+  const sessionToken = signAuthToken(target);
+  return res.json({
+    success: true,
+    token: sessionToken,
+    user: sanitizeUser(target),
+    adminPasswordConfigured: isAdminPasswordConfigured(authStore),
   });
 });
 
@@ -15828,6 +16410,12 @@ app.post('/api/auth/requests/:id/approve', requireAdminOrSuperAdminToken, (req: 
     return res.status(409).json({ success: false, error: 'Username conflict with an existing account.' });
   }
 
+  const cleanApprovedPlatforms = Array.isArray(req.body?.assignedPlatforms)
+    ? req.body.assignedPlatforms
+        .map((p: unknown) => String(p || '').toLowerCase())
+        .filter((p: string) => (ALL_ASSIGNABLE_PLATFORMS as readonly string[]).includes(p))
+    : undefined;
+
   const now = new Date().toISOString();
   const approvedUser: StoredAuthUser = {
     id: `usr_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
@@ -15843,7 +16431,7 @@ app.post('/api/auth/requests/:id/approve', requireAdminOrSuperAdminToken, (req: 
     permissions: {
       chatHistory: finalRole === 'admin' || finalRole === 'moderator' ? true : Boolean(req.body?.permissions?.chatHistory),
     },
-    assignedPlatforms: Array.isArray(req.body?.assignedPlatforms) ? req.body.assignedPlatforms : undefined,
+    assignedPlatforms: cleanApprovedPlatforms && cleanApprovedPlatforms.length > 0 ? cleanApprovedPlatforms : undefined,
     passwordHash: reqItem.passwordHash,
     passwordSalt: reqItem.passwordSalt,
     tokenVersion: 1,

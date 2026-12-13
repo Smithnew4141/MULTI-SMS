@@ -32,6 +32,11 @@ import {
   getPlatformMeta,
 } from './PlatformBadge';
 import { parseUploadedSpreadsheet } from '../services/telegramService';
+import {
+  canAssignContactsToTeam,
+  canUseIntegrationPlatform,
+  getOperationalAccess,
+} from '../utils/rbac';
 
 interface OmnichannelBroadcastPanelProps {
   contacts: Contact[];
@@ -79,14 +84,25 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   onNavigateToIntegrations,
   onNavigateToLiveChat,
 }) => {
-  const isTeamManager = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const canAssignContacts = canAssignContactsToTeam(currentUser);
+  const canOpenLiveChatFromBroadcast = getOperationalAccess(currentUser) !== 'none';
+
+  const visibleBroadcastPlatforms = useMemo(
+    () =>
+      ALL_BROADCAST_PLATFORMS.filter((p) =>
+        currentUser.role === 'editor' ? canUseIntegrationPlatform(currentUser, p.id) : true
+      ),
+    [currentUser]
+  );
 
   const [connections, setConnections] = useState<OmnichannelConnection[]>([]);
   const [dispatches, setDispatches] = useState<OmnichannelDispatchRecord[]>([]);
   const [loadingConnections, setLoadingConnections] = useState(false);
 
   // Target Platform & Message State
-  const [sendPlatform, setSendPlatform] = useState<MessagingPlatform>('whatsapp');
+  const [sendPlatform, setSendPlatform] = useState<MessagingPlatform>(
+    () => visibleBroadcastPlatforms[0]?.id || 'whatsapp'
+  );
   const [telegramEngine, setTelegramEngine] = useState<'mtproto' | 'bot_api'>('mtproto');
   const [selectedConnectionIds, setSelectedConnectionIds] = useState<string[]>([]);
   const [selectedTelegramSessionIds, setSelectedTelegramSessionIds] = useState<string[]>([]);
@@ -96,6 +112,12 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   const [dispatching, setDispatching] = useState(false);
   const [lastDispatch, setLastDispatch] = useState<OmnichannelDispatchRecord | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (visibleBroadcastPlatforms.length > 0 && !visibleBroadcastPlatforms.some((p) => p.id === sendPlatform)) {
+      setSendPlatform(visibleBroadcastPlatforms[0].id);
+    }
+  }, [visibleBroadcastPlatforms, sendPlatform]);
 
   // Contact Picker State (from Contact Management)
   const [searchQuery, setSearchQuery] = useState('');
@@ -120,7 +142,9 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       setContactPageSize((prev) => Math.max(prev, ids.length + 50));
     }
     if (pendingBroadcastImport.preferredPlatform && pendingBroadcastImport.preferredPlatform !== 'all') {
-      setSendPlatform(pendingBroadcastImport.preferredPlatform);
+      if (currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, pendingBroadcastImport.preferredPlatform)) {
+        setSendPlatform(pendingBroadcastImport.preferredPlatform);
+      }
     }
     setStatusBanner({
       type: 'success',
@@ -272,7 +296,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   };
 
   const handleAssignContacts = (overrideCount?: number) => {
-    if (!isTeamManager || !onRouteContactsToModerator) return;
+    if (!canAssignContacts || !onRouteContactsToModerator) return;
     if (!targetAssignUserId) {
       setStatusBanner({ type: 'error', text: 'Select a target team user first.' });
       return;
@@ -586,7 +610,9 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       }
       if (detectedCrmPlatforms.size === 1) {
         const onlyPlatform = Array.from(detectedCrmPlatforms)[0];
-        setSendPlatform(onlyPlatform);
+        if (currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, onlyPlatform)) {
+          setSendPlatform(onlyPlatform);
+        }
       }
       setStatusBanner({
         type: 'success',
@@ -829,8 +855,10 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
               onChange={(e) => setPlatformFilter(e.target.value as 'all' | MessagingPlatform | 'has_email')}
               className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs"
             >
-              <option value="all">All Platforms</option>
-              {ALL_BROADCAST_PLATFORMS.map((p) => (
+              <option value="all">
+                {currentUser.role === 'editor' ? 'All Assigned Platforms' : 'All Platforms'}
+              </option>
+              {visibleBroadcastPlatforms.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.id === 'messenger' ? 'Facebook / Messenger' : p.name}
                 </option>
@@ -1030,7 +1058,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                         </button>
                       )}
 
-                      {isTeamManager && onNavigateToLiveChat && (
+                      {canOpenLiveChatFromBroadcast && onNavigateToLiveChat && (
                         <button
                           type="button"
                           onClick={() => onNavigateToLiveChat(contact.id)}
@@ -1086,7 +1114,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                {ALL_BROADCAST_PLATFORMS.map((p) => {
+                {visibleBroadcastPlatforms.map((p) => {
                   const readyCount = platformReadinessCounts[p.id] || 0;
                   return (
                     <button
@@ -1360,8 +1388,8 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
             </button>
           </div>
 
-          {/* Assign Contacts to Designated Team User */}
-          {isTeamManager && onRouteContactsToModerator && (
+          {/* Assign Contacts to Designated Team User (Super Admin & Admin ONLY) */}
+          {canAssignContacts && onRouteContactsToModerator && (
             <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3">
               <div>
                 <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">

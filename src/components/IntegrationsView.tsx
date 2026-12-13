@@ -57,6 +57,13 @@ import { BotMessagingHubView } from './BotMessagingHubView';
 import { TelethonHubView } from './TelethonHubView';
 import { ProxyPoolPanel } from './ProxyPoolPanel';
 import { ModuleWebhooksPanel, InlineModuleWebhookCard } from './ModuleWebhooksPanel';
+import {
+  ROLE_LABELS,
+  canManageGlobalIntegrationRules,
+  canUseIntegrationPlatform,
+  getEffectiveAssignedPlatforms,
+  getPlatformIntegrationAccess,
+} from '../utils/rbac';
 
 interface BotPoolSlot {
   id: string;
@@ -258,18 +265,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   onRouteChange,
   onNavigateToModuleRoute,
 }) => {
-  const isTeamManager = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const integrationAccess = getPlatformIntegrationAccess(currentUser);
+  const isTeamManager = integrationAccess !== 'none';
+  const canManageRules = canManageGlobalIntegrationRules(currentUser);
+  const assignedPlatforms = useMemo(() => getEffectiveAssignedPlatforms(currentUser), [currentUser]);
+  const visiblePlatformCards = useMemo(
+    () => ALL_PLATFORM_CARDS.filter((p) => canUseIntegrationPlatform(currentUser, p.id)),
+    [currentUser]
+  );
 
   // Active section inside Integrations & active platform
   const normalizeSection = (sec?: IntegrationsSection): 'platforms' | 'proxy_pool' | 'webhooks' =>
-    sec === 'proxy_pool' || sec === 'webhooks' ? sec : 'platforms';
+    canManageRules && (sec === 'proxy_pool' || sec === 'webhooks') ? sec : 'platforms';
 
   const [activeSection, setActiveSection] = useState<'platforms' | 'proxy_pool' | 'webhooks'>(
     normalizeSection(initialRouting?.section)
   );
-  const [selectedPlatform, setSelectedPlatform] = useState<MessagingPlatform>(
-    initialRouting?.platform || 'whatsapp'
-  );
+  const [selectedPlatform, setSelectedPlatform] = useState<MessagingPlatform>(() => {
+    const requested = initialRouting?.platform || 'whatsapp';
+    if (canUseIntegrationPlatform(currentUser, requested)) return requested;
+    return visiblePlatformCards[0]?.id || 'whatsapp';
+  });
   const [telegramSubMode, setTelegramSubMode] = useState<
     'userbot' | 'bot' | 'bot_system' | 'telegram_settings'
   >(initialRouting?.telegramSubTab || 'userbot');
@@ -383,18 +399,30 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [bulkBusy, setBulkBusy] = useState(false);
 
   useEffect(() => {
+    if (!canManageRules && activeSection !== 'platforms') {
+      setActiveSection('platforms');
+    }
+  }, [canManageRules, activeSection]);
+
+  useEffect(() => {
+    if (!canUseIntegrationPlatform(currentUser, selectedPlatform) && visiblePlatformCards.length > 0) {
+      setSelectedPlatform(visiblePlatformCards[0].id);
+    }
+  }, [currentUser, selectedPlatform, visiblePlatformCards]);
+
+  useEffect(() => {
     if (!initialRouting) return;
     if (initialRouting.section) {
       setActiveSection(normalizeSection(initialRouting.section));
     }
-    if (initialRouting.platform) {
+    if (initialRouting.platform && canUseIntegrationPlatform(currentUser, initialRouting.platform)) {
       setSelectedPlatform(initialRouting.platform);
     }
-    if (initialRouting.telegramSubTab) {
+    if (initialRouting.telegramSubTab && canUseIntegrationPlatform(currentUser, 'telegram')) {
       setSelectedPlatform('telegram');
       setTelegramSubMode(initialRouting.telegramSubTab);
     }
-  }, [initialRouting?.section, initialRouting?.platform, initialRouting?.telegramSubTab, initialRouting?.nonce]);
+  }, [initialRouting?.section, initialRouting?.platform, initialRouting?.telegramSubTab, initialRouting?.nonce, canManageRules, currentUser]);
 
   const emitRoute = (
     nextSection: IntegrationsSection,
@@ -465,7 +493,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   };
 
   const handleRefreshTextNowProxies = async () => {
-    if (!authToken || !isTeamManager) return;
+    if (!authToken || !canManageRules) return;
     setTnRefreshingProxies(true);
     setStatusBanner(null);
     try {
@@ -496,7 +524,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   };
 
   const handleSaveCustomProxyNode = async () => {
-    if (!authToken || !isTeamManager || !tnCustomProxyUrl.trim()) return;
+    if (!authToken || !canManageRules || !tnCustomProxyUrl.trim()) return;
     setTnSavingCustomNode(true);
     setStatusBanner(null);
     try {
@@ -1019,6 +1047,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   };
 
   const handleSelectPlatformCard = (platform: MessagingPlatform) => {
+    if (!canUseIntegrationPlatform(currentUser, platform)) return;
     setActiveSection('platforms');
     setSelectedPlatform(platform);
     emitRoute('platforms', platform, telegramSubMode);
@@ -1360,8 +1389,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       });
     }
 
-    return rows;
-  }, [userbotSessions, botSlots, connections]);
+    return rows.filter((row) => canUseIntegrationPlatform(currentUser, row.platform));
+  }, [userbotSessions, botSlots, connections, currentUser]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1383,7 +1412,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
   const platformCounts = useMemo(() => {
     const counts: Record<string, { total: number; active: number }> = {};
-    for (const p of ALL_PLATFORM_CARDS) {
+    for (const p of visiblePlatformCards) {
       counts[p.id] = { total: 0, active: 0 };
     }
     for (const row of unifiedRows) {
@@ -1392,7 +1421,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       if (row.isActive) counts[row.platform].active += 1;
     }
     return counts;
-  }, [unifiedRows]);
+  }, [unifiedRows, visiblePlatformCards]);
 
   // Individual Row Actions: Check Status, Reconnect, Edit, Delete
   const handleCheckRowStatus = async (row: UnifiedAccountRow) => {
@@ -1641,37 +1670,41 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
             <span className="text-[10px] opacity-80 tabular-nums">({unifiedRows.length})</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSection('proxy_pool');
-              emitRoute('proxy_pool', selectedPlatform, telegramSubMode);
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeSection === 'proxy_pool'
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <Globe className="w-3.5 h-3.5 shrink-0" />
-            <span>Internal Proxy Pool</span>
-          </button>
+          {canManageRules && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('proxy_pool');
+                  emitRoute('proxy_pool', selectedPlatform, telegramSubMode);
+                }}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeSection === 'proxy_pool'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5 shrink-0" />
+                <span>Internal Proxy Pool</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSection('webhooks');
-              emitRoute('webhooks', selectedPlatform, telegramSubMode);
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeSection === 'webhooks'
-                ? 'bg-sky-600 text-white shadow-sm'
-                : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <Webhook className="w-3.5 h-3.5 shrink-0" />
-            <span>Webhooks &amp; Tokens</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveSection('webhooks');
+                  emitRoute('webhooks', selectedPlatform, telegramSubMode);
+                }}
+                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeSection === 'webhooks'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                <Webhook className="w-3.5 h-3.5 shrink-0" />
+                <span>Webhooks &amp; Tokens</span>
+              </button>
+            </>
+          )}
         </div>
 
         <button
@@ -1687,12 +1720,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
       {/* Main Integrations Workspace */}
       <div className="space-y-6 w-full">
-          {activeSection === 'proxy_pool' ? (
-            <ProxyPoolPanel authToken={authToken} isTeamManager={isTeamManager} />
-          ) : activeSection === 'webhooks' ? (
+          {canManageRules && activeSection === 'proxy_pool' ? (
+            <ProxyPoolPanel authToken={authToken} isTeamManager={canManageRules} />
+          ) : canManageRules && activeSection === 'webhooks' ? (
             <ModuleWebhooksPanel
               authToken={authToken}
-              isTeamManager={isTeamManager}
+              isTeamManager={canManageRules}
               onNavigateToModuleRoute={onNavigateToModuleRoute}
             />
           ) : (
@@ -1700,12 +1733,24 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               {/* Header */}
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-xl font-bold text-neutral-900 dark:text-white flex items-center gap-2.5">
-                    <PlugZap className="w-5 h-5 text-sky-500" />
-                    <span>Platform Integrations &amp; Connected Accounts</span>
-                  </h1>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-xl font-bold text-neutral-900 dark:text-white flex items-center gap-2.5">
+                      <PlugZap className="w-5 h-5 text-sky-500" />
+                      <span>Platform Integrations &amp; Connected Accounts</span>
+                    </h1>
+                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
+                      {ROLE_LABELS[currentUser.role]} ·{' '}
+                      {integrationAccess === 'full'
+                        ? 'Full Access'
+                        : integrationAccess === 'rules'
+                        ? 'Rules Access'
+                        : `Assigned (${assignedPlatforms.length})`}
+                    </span>
+                  </div>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                    Connect and manage multiple accounts for Telegram, WhatsApp, Viber, TextNow, Google Voice, Instagram, SMS, Facebook Messenger, TikTok, and Snapchat on one page.
+                    {integrationAccess === 'assigned'
+                      ? `Showing only platforms assigned to your Editor account (${assignedPlatforms.map((p) => getPlatformMeta(p).name).join(', ')}).`
+                      : 'Connect and manage multiple accounts for Telegram, WhatsApp, Viber, TextNow, Google Voice, Instagram, SMS, Facebook Messenger, TikTok, and Snapchat on one page.'}
                   </p>
                 </div>
 
@@ -1730,9 +1775,9 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                 </div>
               </div>
 
-              {/* Single-Page 10-Platform Selector Strip */}
+              {/* Single-Page Platform Selector Strip */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                {ALL_PLATFORM_CARDS.map((p) => {
+                {visiblePlatformCards.map((p) => {
                   const stat = platformCounts[p.id] || { total: 0, active: 0 };
                   const isSelected = selectedPlatform === p.id;
                   return (
@@ -1875,7 +1920,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   <InlineModuleWebhookCard
                     slug={telegramSubMode === 'bot' || telegramSubMode === 'bot_system' ? 'telegram_bot' : 'telegram_userbot'}
                     authToken={authToken}
-                    isTeamManager={isTeamManager}
+                    isTeamManager={canManageRules}
                     compact
                   />
 
@@ -2016,7 +2061,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRefreshTextNowProxies}
-                    disabled={tnRefreshingProxies || !isTeamManager}
+                    disabled={tnRefreshingProxies || !canManageRules}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-neutral-900 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3 h-3 ${tnRefreshingProxies ? 'animate-spin' : ''}`} />
@@ -2192,7 +2237,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                         <button
                           type="button"
                           onClick={handleSaveCustomProxyNode}
-                          disabled={tnSavingCustomNode || !tnCustomProxyUrl.trim() || !isTeamManager}
+                          disabled={tnSavingCustomNode || !tnCustomProxyUrl.trim() || !canManageRules}
                           className="px-2.5 py-2 rounded-lg bg-neutral-800 dark:bg-neutral-700 text-white text-[11px] font-semibold hover:bg-neutral-700 disabled:opacity-50 shrink-0"
                         >
                           {tnSavingCustomNode ? 'Testing...' : 'Verify & Save'}
@@ -2603,7 +2648,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                 <button
                   type="button"
                   onClick={handleRefreshTextNowProxies}
-                  disabled={tnRefreshingProxies || !isTeamManager}
+                  disabled={tnRefreshingProxies || !canManageRules}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-neutral-900 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${tnRefreshingProxies ? 'animate-spin' : ''}`} />
@@ -2952,7 +2997,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           <InlineModuleWebhookCard
             slug={activePlatformDef.id}
             authToken={authToken}
-            isTeamManager={isTeamManager}
+            isTeamManager={canManageRules}
           />
 
           {!isTeamManager && (
@@ -3157,8 +3202,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               onChange={(e) => setPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
               className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs"
             >
-              <option value="all">All Platforms</option>
-              {ALL_PLATFORM_CARDS.map((p) => (
+              <option value="all">All Allowed Platforms</option>
+              {visiblePlatformCards.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -3633,8 +3678,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                     <button
                       type="button"
                       onClick={handleRefreshTextNowProxies}
-                      disabled={tnRefreshingProxies}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-400/50 text-indigo-600 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-500/10"
+                      disabled={tnRefreshingProxies || !canManageRules}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-400/50 text-indigo-600 dark:text-indigo-300 text-[11px] font-semibold hover:bg-indigo-500/10 disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3 h-3 ${tnRefreshingProxies ? 'animate-spin' : ''}`} />
                       <span>{tnRefreshingProxies ? 'Scanning Proxies...' : 'Scan US/CA Proxies'}</span>
@@ -3671,12 +3716,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                       value={tnCustomProxyUrl}
                       onChange={(e) => setTnCustomProxyUrl(e.target.value)}
                       placeholder="socks5://user:pass@us-residential-ip:1080"
-                      className="flex-1 px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono"
+                      disabled={!canManageRules}
+                      className="flex-1 px-3 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono disabled:opacity-60"
                     />
                     <button
                       type="button"
                       onClick={handleSaveCustomProxyNode}
-                      disabled={tnSavingCustomNode || !tnCustomProxyUrl.trim()}
+                      disabled={tnSavingCustomNode || !tnCustomProxyUrl.trim() || !canManageRules}
                       className="px-3 py-2 rounded-lg bg-neutral-800 dark:bg-neutral-700 text-white text-xs font-semibold hover:bg-neutral-700 disabled:opacity-50"
                     >
                       {tnSavingCustomNode ? 'Verifying...' : 'Verify & Save'}

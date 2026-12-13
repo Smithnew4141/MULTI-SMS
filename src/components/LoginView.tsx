@@ -17,9 +17,11 @@ import {
   Clock,
   ExternalLink,
   ArrowLeft,
+  KeyRound,
+  RefreshCw,
 } from 'lucide-react';
 import { SupportedLanguage } from '../translations';
-import { PublicAuthConfig, SignupPlatform, SignupRequest } from '../types';
+import { PublicAuthConfig, SignupPlatform, SignupRequest, UserAccount } from '../types';
 
 export interface AdminBackendLoginPayload {
   email: string;
@@ -32,7 +34,7 @@ export interface SignupApplicationPayload {
   email: string;
   username: string;
   password: string;
-  requestedRole: 'moderator' | 'editor' | 'viewer';
+  requestedRole: 'moderator' | 'editor' | 'member';
   department: string;
   reason?: string;
   signupPlatform: SignupPlatform;
@@ -58,6 +60,48 @@ export interface OneClickPlatformLoginResult {
   prefill?: { email?: string; name?: string; username?: string };
 }
 
+export interface AdminResetCheckEmailResult {
+  ok: boolean;
+  role?: 'super_admin' | 'admin';
+  roleLabel?: string;
+  maskedUsername?: string;
+  maskedEmail?: string;
+  googleVerificationAvailable?: boolean;
+  emailCodeAvailable?: boolean;
+  forbiddenRole?: boolean;
+  error?: string;
+}
+
+export interface AdminResetVerifyResult {
+  ok: boolean;
+  resetToken?: string;
+  account?: {
+    username: string;
+    name: string;
+    email: string;
+    role: 'super_admin' | 'admin';
+  };
+  forbiddenRole?: boolean;
+  error?: string;
+}
+
+export interface AdminResetRequestCodeResult {
+  ok: boolean;
+  channel?: 'email' | 'webhook' | 'telegram';
+  expiresInSeconds?: number;
+  maskedDestination?: string;
+  deliveryUnavailable?: boolean;
+  error?: string;
+}
+
+export interface AdminResetConfirmResult {
+  ok: boolean;
+  token?: string;
+  user?: UserAccount;
+  adminPasswordConfigured?: boolean;
+  error?: string;
+}
+
 interface LoginViewProps {
   isAdminRoute: boolean;
   onNavigateLoginRoute: (adminRoute: boolean) => void;
@@ -80,6 +124,16 @@ interface LoginViewProps {
     error?: string;
   }>;
   onBootstrapAdmin: (payload: BootstrapAdminPayload) => Promise<{ ok: boolean; error?: string }>;
+  onAdminResetCheckEmail?: (email: string) => Promise<AdminResetCheckEmailResult>;
+  onAdminResetVerifyGoogle?: (email?: string) => Promise<AdminResetVerifyResult>;
+  onAdminResetRequestCode?: (email: string) => Promise<AdminResetRequestCodeResult>;
+  onAdminResetVerifyCode?: (email: string, code: string) => Promise<AdminResetVerifyResult>;
+  onAdminResetConfirm?: (resetToken: string, newPassword: string) => Promise<AdminResetConfirmResult>;
+  onCompletePasswordResetSession?: (
+    user: UserAccount,
+    token: string,
+    adminPasswordConfigured?: boolean
+  ) => void;
   publicAuthConfig: PublicAuthConfig;
   adminPasswordConfigured: boolean;
   firebaseAuthLoading?: boolean;
@@ -270,6 +324,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onOneClickPlatformLogin,
   onSignupRequest,
   onBootstrapAdmin,
+  onAdminResetCheckEmail,
+  onAdminResetVerifyGoogle,
+  onAdminResetRequestCode,
+  onAdminResetVerifyCode,
+  onAdminResetConfirm,
+  onCompletePasswordResetSession,
   publicAuthConfig,
   adminPasswordConfigured,
   firebaseAuthLoading = false,
@@ -299,7 +359,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [signupUsername, setSignupUsername] = useState('');
   const [signupPassword, setSignupPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
-  const [signupRole, setSignupRole] = useState<'viewer' | 'editor' | 'moderator'>('viewer');
+  const [signupRole, setSignupRole] = useState<'member' | 'editor' | 'moderator'>('member');
   const [signupReason, setSignupReason] = useState('');
   const [signupOptInConsent, setSignupOptInConsent] = useState(true);
   const [signupError, setSignupError] = useState<string | null>(null);
@@ -313,6 +373,38 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  // Super Admin & Admin Password Recovery Modal State
+  const [showRecoveryModal, setShowRecoveryModal] = useState(false);
+  const [recoveryStep, setRecoveryStep] = useState<'email' | 'verify' | 'new_password' | 'success'>('email');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoveryCheckData, setRecoveryCheckData] = useState<AdminResetCheckEmailResult | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState('');
+  const [recoveryCodeDelivery, setRecoveryCodeDelivery] = useState<{
+    channel?: string;
+    maskedDestination?: string;
+    expiresInSeconds?: number;
+  } | null>(null);
+  const [recoveryResendCooldown, setRecoveryResendCooldown] = useState(0);
+  const [recoveryResetToken, setRecoveryResetToken] = useState<string | null>(null);
+  const [recoveryAccount, setRecoveryAccount] = useState<{
+    username: string;
+    name: string;
+    email: string;
+    role: 'super_admin' | 'admin';
+  } | null>(null);
+  const [recoveryNewPassword, setRecoveryNewPassword] = useState('');
+  const [recoveryConfirmPassword, setRecoveryConfirmPassword] = useState('');
+  const [showRecoveryNewPwd, setShowRecoveryNewPwd] = useState(false);
+  const [showRecoveryConfirmPwd, setShowRecoveryConfirmPwd] = useState(false);
+  const [recoveryLoading, setRecoveryLoading] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  const [recoveryDeliveryNotice, setRecoveryDeliveryNotice] = useState<string | null>(null);
+  const [recoverySuccessSession, setRecoverySuccessSession] = useState<{
+    user: UserAccount;
+    token: string;
+    adminPasswordConfigured?: boolean;
+  } | null>(null);
+
   // 1-Click Platform Login Modal State
   const [oneClickPlatform, setOneClickPlatform] = useState<SignupPlatform | null>(null);
   const [oneClickIdentifier, setOneClickIdentifier] = useState('');
@@ -321,6 +413,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [oneClickBanner, setOneClickBanner] = useState<string | null>(null);
   const [oneClickError, setOneClickError] = useState<string | null>(null);
   const [oneClickLoading, setOneClickLoading] = useState(false);
+
+  // Resend verification code countdown timer
+  useEffect(() => {
+    if (recoveryResendCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setRecoveryResendCooldown((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [recoveryResendCooldown]);
 
   // Poll Telegram /start verification when user applies via Telegram
   useEffect(() => {
@@ -580,6 +681,636 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const telegramContact = publicAuthConfig.adminTelegramContact;
   const activeError = errorMessage || firebaseAuthError;
 
+  const openRecoveryModal = (prefillEmail?: string) => {
+    setErrorMessage(null);
+    setRecoveryStep('email');
+    setRecoveryEmail(prefillEmail?.trim() || '');
+    setRecoveryCheckData(null);
+    setRecoveryCode('');
+    setRecoveryCodeDelivery(null);
+    setRecoveryResendCooldown(0);
+    setRecoveryResetToken(null);
+    setRecoveryAccount(null);
+    setRecoveryNewPassword('');
+    setRecoveryConfirmPassword('');
+    setShowRecoveryNewPwd(false);
+    setShowRecoveryConfirmPwd(false);
+    setRecoveryLoading(false);
+    setRecoveryError(null);
+    setRecoveryDeliveryNotice(null);
+    setRecoverySuccessSession(null);
+    setShowRecoveryModal(true);
+  };
+
+  const closeRecoveryModal = () => {
+    if (recoveryLoading) return;
+    setShowRecoveryModal(false);
+  };
+
+  const handleRecoveryCheckEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    setRecoveryDeliveryNotice(null);
+    const cleanEmail = recoveryEmail.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setRecoveryError('Please enter a valid registered Super Admin or Admin email address.');
+      return;
+    }
+    if (!onAdminResetCheckEmail) {
+      setRecoveryError('Password recovery service is unavailable.');
+      return;
+    }
+    setRecoveryLoading(true);
+    const res = await onAdminResetCheckEmail(cleanEmail);
+    setRecoveryLoading(false);
+    if (!res.ok) {
+      setRecoveryError(
+        res.error ||
+          'Could not find an eligible Super Admin or Admin account for that email address.'
+      );
+      return;
+    }
+    setRecoveryEmail(cleanEmail);
+    setRecoveryCheckData(res);
+    setRecoveryCode('');
+    setRecoveryCodeDelivery(null);
+    setRecoveryStep('verify');
+  };
+
+  const handleRecoveryVerifyGoogleClick = async (overrideEmail?: string) => {
+    setRecoveryError(null);
+    setRecoveryDeliveryNotice(null);
+    if (!onAdminResetVerifyGoogle) {
+      setRecoveryError('Google verification is unavailable.');
+      return;
+    }
+    setRecoveryLoading(true);
+    const res = await onAdminResetVerifyGoogle(overrideEmail?.trim().toLowerCase() || undefined);
+    setRecoveryLoading(false);
+    if (!res.ok || !res.resetToken || !res.account) {
+      setRecoveryError(
+        res.error ||
+          'Google account did not match an active Super Admin or Admin email.'
+      );
+      return;
+    }
+    setRecoveryAccount(res.account);
+    setRecoveryResetToken(res.resetToken);
+    setRecoveryEmail(res.account.email);
+    setRecoveryStep('new_password');
+  };
+
+  const handleRecoveryRequestCodeClick = async () => {
+    setRecoveryError(null);
+    setRecoveryDeliveryNotice(null);
+    if (!onAdminResetRequestCode) {
+      setRecoveryError('Verification code delivery is unavailable.');
+      return;
+    }
+    const cleanEmail = recoveryEmail.trim().toLowerCase();
+    if (!cleanEmail) {
+      setRecoveryError('Registered email address is required.');
+      return;
+    }
+    setRecoveryLoading(true);
+    const res = await onAdminResetRequestCode(cleanEmail);
+    setRecoveryLoading(false);
+    if (!res.ok) {
+      if (res.deliveryUnavailable) {
+        setRecoveryDeliveryNotice(
+          res.error ||
+            'Out-of-band email/bot code relay is not configured on this server. Please verify your email using Google Sign-In above.'
+        );
+      } else {
+        setRecoveryError(res.error || 'Could not send verification code.');
+      }
+      return;
+    }
+    setRecoveryCodeDelivery({
+      channel: res.channel,
+      maskedDestination: res.maskedDestination,
+      expiresInSeconds: res.expiresInSeconds,
+    });
+    setRecoveryResendCooldown(30);
+  };
+
+  const handleRecoveryVerifyCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    if (!onAdminResetVerifyCode) {
+      setRecoveryError('Verification service is unavailable.');
+      return;
+    }
+    const cleanCode = recoveryCode.replace(/\s+/g, '').trim();
+    if (!/^\d{6}$/.test(cleanCode)) {
+      setRecoveryError('Enter the 6-digit verification code sent to your registered destination.');
+      return;
+    }
+    setRecoveryLoading(true);
+    const res = await onAdminResetVerifyCode(recoveryEmail.trim().toLowerCase(), cleanCode);
+    setRecoveryLoading(false);
+    if (!res.ok || !res.resetToken || !res.account) {
+      setRecoveryError(res.error || 'Invalid or expired verification code.');
+      return;
+    }
+    setRecoveryAccount(res.account);
+    setRecoveryResetToken(res.resetToken);
+    setRecoveryStep('new_password');
+  };
+
+  const handleRecoveryConfirmSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryError(null);
+    if (!onAdminResetConfirm || !recoveryResetToken) {
+      setRecoveryError('Reset verification session expired. Please verify your email again.');
+      return;
+    }
+    if (recoveryNewPassword.length < 4 || recoveryNewPassword.length > 60) {
+      setRecoveryError('New password must be 4–60 characters.');
+      return;
+    }
+    if (recoveryNewPassword !== recoveryConfirmPassword) {
+      setRecoveryError('Passwords do not match.');
+      return;
+    }
+    setRecoveryLoading(true);
+    const res = await onAdminResetConfirm(recoveryResetToken, recoveryNewPassword);
+    setRecoveryLoading(false);
+    if (!res.ok || !res.user || !res.token) {
+      setRecoveryError(res.error || 'Failed to update Administrator password.');
+      return;
+    }
+    setRecoverySuccessSession({
+      user: res.user,
+      token: res.token,
+      adminPasswordConfigured: res.adminPasswordConfigured,
+    });
+    setRecoveryStep('success');
+  };
+
+  const handleRecoveryEnterDashboard = () => {
+    if (recoverySuccessSession && onCompletePasswordResetSession) {
+      const { user, token, adminPasswordConfigured: configured } = recoverySuccessSession;
+      setShowRecoveryModal(false);
+      onCompletePasswordResetSession(user, token, configured);
+      return;
+    }
+    setShowRecoveryModal(false);
+  };
+
+  const handleRecoveryReturnToSignIn = () => {
+    const recoveredAccount = recoveryAccount || (recoverySuccessSession?.user
+      ? {
+          username: recoverySuccessSession.user.username,
+          email: recoverySuccessSession.user.email,
+        }
+      : null);
+    if (recoveredAccount) {
+      setUsername(recoveredAccount.username);
+      setPassword('');
+      setAdminEmail(recoveredAccount.email);
+      setAdminUsername(recoveredAccount.username);
+      setAdminPassword('');
+    }
+    setShowRecoveryModal(false);
+  };
+
+  const passwordRecoveryModal = showRecoveryModal ? (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="admin-recovery-modal-title"
+    >
+      <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl shadow-2xl shadow-black/90 p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3 pb-3 border-b border-neutral-800">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+              <KeyRound className="w-4.5 h-4.5" />
+            </div>
+            <div>
+              <h2 id="admin-recovery-modal-title" className="text-sm font-bold text-white">
+                Super Admin &amp; Admin Password Recovery
+              </h2>
+              <p className="text-[11px] text-neutral-400">
+                Registered email verification · Restricted to Super Admin &amp; Admin
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={closeRecoveryModal}
+            disabled={recoveryLoading}
+            className="p-1 text-neutral-400 hover:text-white rounded-lg disabled:opacity-40"
+            aria-label="Close password recovery modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Step Indicator */}
+        <div className="grid grid-cols-4 gap-1.5 text-[10px] font-semibold">
+          {[
+            { key: 'email', label: '1. Email' },
+            { key: 'verify', label: '2. Verify' },
+            { key: 'new_password', label: '3. Reset' },
+            { key: 'success', label: '4. Done' },
+          ].map((item, idx) => {
+            const stepOrder = { email: 0, verify: 1, new_password: 2, success: 3 };
+            const currentIdx = stepOrder[recoveryStep];
+            const isActive = idx === currentIdx;
+            const isCompleted = idx < currentIdx;
+            return (
+              <div
+                key={item.key}
+                className={`py-1.5 px-2 rounded-lg text-center border transition-colors ${
+                  isActive
+                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-300'
+                    : isCompleted
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-neutral-950/60 border-neutral-800 text-neutral-500'
+                }`}
+              >
+                {item.label}
+              </div>
+            );
+          })}
+        </div>
+
+        {recoveryError && (
+          <div className="p-3 rounded-lg bg-red-950/60 border border-red-800/80 text-red-200 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+            <span>{recoveryError}</span>
+          </div>
+        )}
+
+        {/* Step 1: Registered Email Check */}
+        {recoveryStep === 'email' && (
+          <div className="space-y-4">
+            <div className="p-3 rounded-xl bg-amber-950/25 border border-amber-500/25 text-[11px] text-amber-200/90 leading-relaxed">
+              Password self-recovery is strictly reserved for{' '}
+              <strong className="text-amber-300">Super Admin</strong> and{' '}
+              <strong className="text-amber-300">Admin</strong> accounts. Editors, Moderators, and Members must contact an Administrator.
+            </div>
+
+            <form onSubmit={handleRecoveryCheckEmailSubmit} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Registered Admin Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    autoComplete="email"
+                    placeholder="admin@domain.com"
+                    value={recoveryEmail}
+                    onChange={(e) => setRecoveryEmail(e.target.value)}
+                    className="w-full text-xs pl-9 pr-3 py-2.5 rounded-lg border border-neutral-800 bg-neutral-950 text-white placeholder-neutral-600 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={recoveryLoading}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                <span>{recoveryLoading ? 'Checking Account...' : 'Verify Registered Email'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </form>
+
+            <div className="relative flex items-center py-0.5">
+              <div className="flex-grow border-t border-neutral-800" />
+              <span className="px-2.5 text-[10px] uppercase tracking-wider text-neutral-500">
+                Super Admin Recovery
+              </span>
+              <div className="flex-grow border-t border-neutral-800" />
+            </div>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={recoveryLoading || firebaseAuthLoading}
+                onClick={async () => {
+                  setRecoveryError(null);
+                  setShowRecoveryModal(false);
+                  const res = await onGoogleAdminSignIn();
+                  if (!res.ok && res.error) {
+                    setErrorMessage(res.error);
+                  }
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-amber-500/40 bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+              >
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                <span>
+                  {firebaseAuthLoading
+                    ? 'Verifying Google Account...'
+                    : 'Forgot Username & Password? Sign In with Google (Super Admin)'}
+                </span>
+              </button>
+
+              {onAdminResetVerifyGoogle && (
+                <button
+                  type="button"
+                  disabled={recoveryLoading || firebaseAuthLoading}
+                  onClick={() => void handleRecoveryVerifyGoogleClick()}
+                  className="w-full py-2 px-3 rounded-lg border border-neutral-800 bg-neutral-950/70 hover:bg-neutral-800/80 text-[11px] font-medium text-neutral-300 hover:text-white transition-colors disabled:opacity-50"
+                >
+                  Or verify registered Google email to reset password &amp; view username
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Step 2: Ownership Verification (Google Email or 6-Digit Code) */}
+        {recoveryStep === 'verify' && recoveryCheckData && (
+          <div className="space-y-4">
+            <div className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-neutral-400">Matched Account</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
+                    recoveryCheckData.role === 'super_admin'
+                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                      : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                  }`}
+                >
+                  {recoveryCheckData.roleLabel ||
+                    (recoveryCheckData.role === 'super_admin' ? 'Super Admin' : 'Admin')}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-neutral-500">Email</span>
+                <span className="font-mono text-neutral-200">
+                  {recoveryCheckData.maskedEmail || recoveryEmail}
+                </span>
+              </div>
+              {recoveryCheckData.maskedUsername && (
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-neutral-500">Username Hint</span>
+                  <span className="font-mono text-sky-300">@{recoveryCheckData.maskedUsername}</span>
+                </div>
+              )}
+            </div>
+
+            {recoveryDeliveryNotice && (
+              <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-700/60 text-amber-200 text-[11px] leading-relaxed">
+                {recoveryDeliveryNotice}
+              </div>
+            )}
+
+            {/* Method A: Google Account Email Verification */}
+            {recoveryCheckData.googleVerificationAvailable !== false && onAdminResetVerifyGoogle && (
+              <div className="p-3.5 rounded-xl bg-neutral-950/80 border border-neutral-800 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">
+                    Option 1: Verify via Google Account
+                  </span>
+                  <span className="text-[10px] text-emerald-400 font-semibold">Instant</span>
+                </div>
+                <p className="text-[11px] text-neutral-400 leading-relaxed">
+                  Confirm ownership of <span className="text-neutral-200">{recoveryCheckData.maskedEmail || recoveryEmail}</span> via Google Sign-In to immediately recover your username and set a new password.
+                </p>
+                <button
+                  type="button"
+                  disabled={recoveryLoading || firebaseAuthLoading}
+                  onClick={() => void handleRecoveryVerifyGoogleClick(recoveryEmail)}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {recoveryLoading || firebaseAuthLoading
+                      ? 'Verifying Google Email...'
+                      : 'Verify Registered Email with Google'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Method B: Out-of-band 6-digit Verification Code */}
+            <div className="p-3.5 rounded-xl bg-neutral-950/80 border border-neutral-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Option 2: 6-Digit Email / Alert Code
+                </span>
+                {recoveryCheckData.emailCodeAvailable === false && (
+                  <span className="text-[10px] text-neutral-500">Relay unconfigured</span>
+                )}
+              </div>
+
+              {!recoveryCodeDelivery ? (
+                <button
+                  type="button"
+                  disabled={recoveryLoading}
+                  onClick={() => void handleRecoveryRequestCodeClick()}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-neutral-700 bg-neutral-900 hover:bg-neutral-800 text-xs font-semibold text-neutral-200 transition-colors disabled:opacity-50"
+                >
+                  <Mail className="w-3.5 h-3.5 text-sky-400" />
+                  <span>
+                    {recoveryLoading ? 'Sending Verification Code...' : 'Send 6-Digit Verification Code'}
+                  </span>
+                </button>
+              ) : (
+                <form onSubmit={handleRecoveryVerifyCodeSubmit} className="space-y-2.5">
+                  <div className="p-2 rounded-lg bg-sky-950/40 border border-sky-800/60 text-[11px] text-sky-200">
+                    Code sent via <strong className="uppercase">{recoveryCodeDelivery.channel}</strong> to{' '}
+                    <span className="font-mono">{recoveryCodeDelivery.maskedDestination || recoveryEmail}</span>.
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      required
+                      placeholder="6-digit code"
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="flex-1 text-center tracking-[0.35em] font-mono text-sm px-3 py-2 rounded-lg border border-neutral-800 bg-neutral-900 text-white focus:outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={recoveryLoading || recoveryCode.length !== 6}
+                      className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold disabled:opacity-50"
+                    >
+                      Verify
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                    <span>Expires in ~10 minutes</span>
+                    <button
+                      type="button"
+                      disabled={recoveryLoading || recoveryResendCooldown > 0}
+                      onClick={() => void handleRecoveryRequestCodeClick()}
+                      className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 disabled:text-neutral-500"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>
+                        {recoveryResendCooldown > 0
+                          ? `Resend in ${recoveryResendCooldown}s`
+                          : 'Resend Code'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={recoveryLoading}
+              onClick={() => {
+                setRecoveryError(null);
+                setRecoveryDeliveryNotice(null);
+                setRecoveryStep('email');
+              }}
+              className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Use a different email</span>
+            </button>
+          </div>
+        )}
+
+        {/* Step 3: Recovered Username Display + Set New Password */}
+        {recoveryStep === 'new_password' && recoveryAccount && (
+          <form onSubmit={handleRecoveryConfirmSubmit} className="space-y-3.5">
+            <div className="p-3 rounded-xl bg-emerald-950/35 border border-emerald-700/50 space-y-1 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-emerald-300 font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4" />
+                  Email Ownership Verified
+                </span>
+                <span className="text-[10px] uppercase font-bold text-amber-300">
+                  {recoveryAccount.role === 'super_admin' ? 'Super Admin' : 'Admin'}
+                </span>
+              </div>
+              <div className="text-[11px] text-neutral-300 pt-1">
+                Recovered Username:{' '}
+                <code className="px-1.5 py-0.5 rounded bg-neutral-900 border border-neutral-700 text-sky-300 font-mono">
+                  @{recoveryAccount.username}
+                </code>
+              </div>
+              <div className="text-[11px] text-neutral-400">
+                Email: <span className="font-mono text-neutral-200">{recoveryAccount.email}</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                New Password (4–60 characters)
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
+                <input
+                  type={showRecoveryNewPwd ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  minLength={4}
+                  maxLength={60}
+                  autoComplete="new-password"
+                  placeholder="Enter new password"
+                  value={recoveryNewPassword}
+                  onChange={(e) => setRecoveryNewPassword(e.target.value)}
+                  className="w-full text-xs font-mono pl-9 pr-10 py-2.5 rounded-lg border border-neutral-800 bg-neutral-950 text-white focus:outline-none focus:border-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryNewPwd((p) => !p)}
+                  className="absolute right-3 top-2.5 text-neutral-500 hover:text-neutral-300"
+                  aria-label={showRecoveryNewPwd ? 'Hide new password' : 'Show new password'}
+                >
+                  {showRecoveryNewPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                Confirm New Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
+                <input
+                  type={showRecoveryConfirmPwd ? 'text' : 'password'}
+                  required
+                  minLength={4}
+                  maxLength={60}
+                  autoComplete="new-password"
+                  placeholder="Re-enter new password"
+                  value={recoveryConfirmPassword}
+                  onChange={(e) => setRecoveryConfirmPassword(e.target.value)}
+                  className="w-full text-xs font-mono pl-9 pr-10 py-2.5 rounded-lg border border-neutral-800 bg-neutral-950 text-white focus:outline-none focus:border-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryConfirmPwd((p) => !p)}
+                  className="absolute right-3 top-2.5 text-neutral-500 hover:text-neutral-300"
+                  aria-label={showRecoveryConfirmPwd ? 'Hide confirm password' : 'Show confirm password'}
+                >
+                  {showRecoveryConfirmPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={recoveryLoading}
+              className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              {recoveryLoading ? 'Updating Password...' : 'Save New Password'}
+            </button>
+          </form>
+        )}
+
+        {/* Step 4: Success */}
+        {recoveryStep === 'success' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-emerald-950/40 border border-emerald-700/60 text-xs space-y-2">
+              <div className="flex items-center gap-2 text-emerald-300 font-bold text-sm">
+                <CheckCircle2 className="w-5 h-5" />
+                <span>Password Updated Successfully</span>
+              </div>
+              <p className="text-neutral-300 leading-relaxed">
+                Your new password is active and prior active sessions have been rotated. You can enter the dashboard immediately or sign in with your updated credentials.
+              </p>
+              {recoveryAccount && (
+                <div className="pt-1 text-[11px] font-mono text-emerald-200">
+                  @{recoveryAccount.username} · {recoveryAccount.email}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              {recoverySuccessSession && onCompletePasswordResetSession && (
+                <button
+                  type="button"
+                  onClick={handleRecoveryEnterDashboard}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Enter Dashboard Now</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRecoveryReturnToSignIn}
+                className="w-full py-2.5 px-4 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-semibold transition-colors"
+              >
+                Return to Sign In
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   // ============================================================================
   // BACKEND ADMINISTRATOR LOGIN VIEW (/admin or /admin/login)
   // ============================================================================
@@ -648,9 +1379,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                      Password
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-neutral-300">
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openRecoveryModal(adminEmail)}
+                        className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 transition-colors"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
                     <div className="relative">
                       <Lock className="w-4 h-4 text-neutral-500 absolute left-3 top-2.5" />
                       <input
@@ -691,21 +1431,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <div className="flex-grow border-t border-neutral-800" />
                 </div>
 
-                <button
-                  type="button"
-                  disabled={firebaseAuthLoading}
-                  onClick={async () => {
-                    setErrorMessage(null);
-                    const res = await onGoogleAdminSignIn();
-                    if (!res.ok && res.error) setErrorMessage(res.error);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-amber-500/40 bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-semibold transition-all disabled:opacity-50"
-                >
-                  <ShieldCheck className="w-4 h-4 text-amber-400" />
-                  <span>
-                    {firebaseAuthLoading ? 'Verifying Google Account...' : 'Google AI Studio Admin Sign-In'}
-                  </span>
-                </button>
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={firebaseAuthLoading}
+                    onClick={async () => {
+                      setErrorMessage(null);
+                      const res = await onGoogleAdminSignIn();
+                      if (!res.ok && res.error) setErrorMessage(res.error);
+                    }}
+                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-amber-500/40 bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-semibold transition-all disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-amber-400" />
+                    <span>
+                      {firebaseAuthLoading
+                        ? 'Verifying Google Account...'
+                        : 'Sign In with Google Account (Super Admin)'}
+                    </span>
+                  </button>
+                  <p className="text-[11px] text-center text-neutral-500">
+                    Forgot Super Admin username &amp; password? Use your authorized Google account.
+                  </p>
+                </div>
 
                 {!adminPasswordConfigured && (
                   <button
@@ -800,6 +1547,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </button>
           </div>
         </div>
+        {passwordRecoveryModal}
       </div>
     );
   }
@@ -850,9 +1598,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-neutral-300">
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openRecoveryModal()}
+                  className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 transition-colors"
+                >
+                  Forgot Password? (Admin)
+                </button>
+              </div>
               <div className="relative">
                 <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-neutral-500">
                   <Lock className="w-4 h-4" />
@@ -894,6 +1651,42 @@ export const LoginView: React.FC<LoginViewProps> = ({
               )}
             </button>
           </form>
+
+          <div className="mt-4 pt-3.5 border-t border-neutral-800 space-y-2">
+            <button
+              type="button"
+              disabled={firebaseAuthLoading}
+              onClick={async () => {
+                setErrorMessage(null);
+                const res = await onGoogleAdminSignIn();
+                if (!res.ok && res.error) setErrorMessage(res.error);
+              }}
+              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg border border-amber-500/35 bg-neutral-950 hover:bg-neutral-800 text-[11px] font-semibold text-amber-200 transition-colors disabled:opacity-50"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                {firebaseAuthLoading
+                  ? 'Verifying Google Account...'
+                  : 'Super Admin Google Sign-In (Forgot Username/Password)'}
+              </span>
+            </button>
+            <div className="flex items-center justify-between text-[11px]">
+              <button
+                type="button"
+                onClick={() => openRecoveryModal()}
+                className="text-neutral-400 hover:text-sky-300 transition-colors"
+              >
+                Admin Password Recovery
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateLoginRoute(true)}
+                className="text-neutral-400 hover:text-white transition-colors"
+              >
+                Admin Backend Portal →
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* 1-Click 8-Platform Login & Signup Icons */}
@@ -1259,10 +2052,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   </label>
                   <select
                     value={signupRole}
-                    onChange={(e) => setSignupRole(e.target.value as 'viewer' | 'editor' | 'moderator')}
+                    onChange={(e) => setSignupRole(e.target.value as 'member' | 'editor' | 'moderator')}
                     className="w-full text-xs px-3 py-2 rounded-lg border border-neutral-800 bg-neutral-950 text-white"
                   >
-                    <option value="viewer">Viewer — Live Chat</option>
+                    <option value="member">Member — Live Chat</option>
                     <option value="moderator">Moderator — Live Chat, Campaigns &amp; Filtering</option>
                     <option value="editor">Editor — Operations &amp; Team Management</option>
                   </select>
@@ -1312,6 +2105,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
         </div>
       )}
+      {passwordRecoveryModal}
     </div>
   );
 };

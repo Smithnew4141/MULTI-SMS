@@ -21,6 +21,10 @@ import {
   SignupApplicationPayload,
   AdminBackendLoginPayload,
   OneClickPlatformLoginResult,
+  AdminResetCheckEmailResult,
+  AdminResetVerifyResult,
+  AdminResetRequestCodeResult,
+  AdminResetConfirmResult,
 } from './components/LoginView';
 import {
   RoleManagementView,
@@ -36,6 +40,16 @@ import { getSavedDefaultCountryCode } from './services/telegramService';
 import { applySiteLanguage, stopSiteTranslator } from './services/siteTranslator';
 import { playLiveChatRingtone, playSystemNotificationRingtone } from './services/soundService';
 import { SupportedLanguage } from './translations';
+import {
+  canAccessBroadcast,
+  canAccessContacts,
+  canAccessWebsiteSettings,
+  canAccessWorkspaceTab,
+  canAssignContactsToTeam,
+  canManageTeam,
+  canUseIntegrationPlatform,
+  getDefaultTabForRole,
+} from './utils/rbac';
 import { onAuthStateChanged, signInWithPopup, signOut, User as FirebaseUser } from 'firebase/auth';
 import { auth, googleAuthProvider } from './lib/firebase';
 import * as firestoreSync from './services/firestoreSyncService';
@@ -851,11 +865,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (
-      !isLoggedIn ||
-      (authenticatedUser?.role !== 'admin' && authenticatedUser?.role !== 'editor') ||
-      !authToken
-    ) {
+    if (!isLoggedIn || !canManageTeam(authenticatedUser) || !authToken) {
       return;
     }
     const intervalId = window.setInterval(() => {
@@ -882,8 +892,7 @@ export default function App() {
 
   const syncContactsToServer = async (nextContacts: Contact[]) => {
     const token = authTokenRef.current;
-    const role = currentUserRef.current?.role;
-    if (!token || (role !== 'admin' && role !== 'editor')) return;
+    if (!token || !canAccessContacts(currentUserRef.current)) return;
     try {
       await fetch('/api/crm/contacts', {
         method: 'PUT',
@@ -904,6 +913,7 @@ export default function App() {
     const token = tokenOverride ?? authTokenRef.current;
     if (!token) return;
     const role = userRoleOverride ?? currentUserRef.current?.role;
+    const hasScopedContacts = canAccessContacts({ role: role || 'member' });
     try {
       const res = await fetch('/api/crm/state', {
         headers: { Authorization: `Bearer ${token}` },
@@ -911,7 +921,11 @@ export default function App() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) return;
 
-      if (Array.isArray(data.assigneeDirectory) && data.assigneeDirectory.length > 0 && role !== 'admin' && role !== 'editor') {
+      if (
+        Array.isArray(data.assigneeDirectory) &&
+        data.assigneeDirectory.length > 0 &&
+        !canManageTeam({ role: role || 'member' })
+      ) {
         setAllUsers(data.assigneeDirectory);
       }
 
@@ -919,7 +933,7 @@ export default function App() {
         allowBootstrap &&
         !data.initialized &&
         !data.contactsExplicitlyCleared &&
-        (role === 'admin' || role === 'editor')
+        hasScopedContacts
       ) {
         const bootRes = await fetch('/api/crm/bootstrap', {
           method: 'POST',
@@ -942,17 +956,18 @@ export default function App() {
         return;
       }
 
-      if (Array.isArray(data.contacts) && (data.initialized || data.contactsExplicitlyCleared || role === 'moderator' || role === 'viewer')) {
+      const replaceDirectly = role === 'editor' || role === 'moderator' || role === 'member';
+      if (Array.isArray(data.contacts) && (data.initialized || data.contactsExplicitlyCleared || replaceDirectly)) {
         setContacts((prev) => {
           if (data.contactsExplicitlyCleared) return [];
-          if (role === 'moderator' || role === 'viewer') return data.contacts;
+          if (replaceDirectly) return data.contacts;
           return mergeContactLists(prev, data.contacts);
         });
       }
-      if (data.chats && typeof data.chats === 'object' && (data.initialized || data.contactsExplicitlyCleared || role === 'moderator' || role === 'viewer')) {
+      if (data.chats && typeof data.chats === 'object' && (data.initialized || data.contactsExplicitlyCleared || replaceDirectly)) {
         setChats((prev) => {
           if (data.contactsExplicitlyCleared) return {};
-          if (role === 'moderator' || role === 'viewer') return data.chats;
+          if (replaceDirectly) return data.chats;
           return mergeChatMaps(prev, data.chats);
         });
       }
@@ -975,38 +990,33 @@ export default function App() {
     setAuthenticatedUser(user);
     setIsLoggedIn(true);
     setFirebaseAuthError(null);
+    const memberFullScreen = user.role === 'member';
     if (!preserveRoute) {
       setIsAdminLoginRoute(false);
-      if (user.role === 'viewer') {
-        setActiveTab('dashboard');
-        setIsFullScreen(false);
-        setViewMode('portal');
-      } else if (user.role === 'moderator') {
-        setActiveTab('campaigns');
-        setIsFullScreen(false);
-      } else if (user.role === 'editor') {
-        setActiveTab('campaigns');
-        setIsFullScreen(false);
-      } else {
-        setActiveTab('dashboard');
-        setIsFullScreen(false);
-      }
-    } else if (user.role === 'viewer') {
-      setActiveTab('dashboard');
-      setIsFullScreen(false);
+      setActiveTab(getDefaultTabForRole(user) as TabId);
+      setIsFullScreen(memberFullScreen);
+      setViewMode('portal');
+    } else if (!canAccessWorkspaceTab(user, activeTab)) {
+      setActiveTab(getDefaultTabForRole(user) as TabId);
+      setIsFullScreen(memberFullScreen);
+      setViewMode('portal');
+    } else if (memberFullScreen) {
+      setIsFullScreen(true);
       setViewMode('portal');
     }
 
     storageService.logAction('USER_LOGGED_IN', 'Auth System', `User @${user.username} logged in as ${user.role}.`, user);
     setAuditLogs(storageService.getAuditLogs());
-    if (user.role === 'admin' || user.role === 'editor') {
+    if (canManageTeam(user)) {
       void fetchAdminUsers(token);
     }
-    if (user.role !== 'viewer') {
+    if (canAccessBroadcast(user)) {
       void fetchOptInLeads(token);
     }
-    void fetchServerAuditLogs(token);
-    void fetchSharedCrmState(token, user.role, user.role === 'admin' || user.role === 'editor');
+    if (canAccessWebsiteSettings(user) !== 'none') {
+      void fetchServerAuditLogs(token);
+    }
+    void fetchSharedCrmState(token, user.role, canAccessContacts(user));
   };
 
   const handleCredentialLogin = async (
@@ -1237,6 +1247,160 @@ export default function App() {
     }
   };
 
+  // Super Admin & Admin Password Recovery Handlers
+  const handleAdminResetCheckEmail = async (email: string): Promise<AdminResetCheckEmailResult> => {
+    try {
+      const res = await fetch('/api/auth/admin-password-reset/check-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          ok: false,
+          forbiddenRole: Boolean(data?.forbiddenRole),
+          error: data?.error || 'Could not verify email eligibility.',
+        };
+      }
+      return {
+        ok: true,
+        role: data.role,
+        roleLabel: data.roleLabel,
+        maskedUsername: data.maskedUsername,
+        maskedEmail: data.maskedEmail,
+        googleVerificationAvailable: Boolean(data.googleVerificationAvailable),
+        emailCodeAvailable: Boolean(data.emailCodeAvailable),
+      };
+    } catch {
+      return { ok: false, error: 'Unable to reach password recovery service.' };
+    }
+  };
+
+  const handleAdminResetVerifyGoogle = async (email?: string): Promise<AdminResetVerifyResult> => {
+    setFirebaseAuthError(null);
+    setFirebaseAuthLoading(true);
+    try {
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      if (!cred.user) {
+        return { ok: false, error: 'Google sign-in did not return an account.' };
+      }
+      const idToken = await cred.user.getIdToken();
+      const res = await fetch('/api/auth/admin-password-reset/verify-google', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken, email: email || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.resetToken || !data?.account) {
+        await signOut(auth).catch(() => {});
+        return {
+          ok: false,
+          forbiddenRole: Boolean(data?.forbiddenRole),
+          error: data?.error || 'Google email verification failed.',
+        };
+      }
+      return {
+        ok: true,
+        resetToken: data.resetToken,
+        account: data.account,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        error: err?.message || 'Google popup verification was cancelled or unavailable.',
+      };
+    } finally {
+      setFirebaseAuthLoading(false);
+    }
+  };
+
+  const handleAdminResetRequestCode = async (email: string): Promise<AdminResetRequestCodeResult> => {
+    try {
+      const res = await fetch('/api/auth/admin-password-reset/request-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return {
+          ok: false,
+          deliveryUnavailable: Boolean(data?.deliveryUnavailable),
+          error: data?.error || 'Could not send verification code.',
+        };
+      }
+      return {
+        ok: true,
+        channel: data.channel,
+        expiresInSeconds: data.expiresInSeconds,
+        maskedDestination: data.maskedDestination,
+      };
+    } catch {
+      return { ok: false, error: 'Unable to reach verification code service.' };
+    }
+  };
+
+  const handleAdminResetVerifyCode = async (
+    email: string,
+    code: string
+  ): Promise<AdminResetVerifyResult> => {
+    try {
+      const res = await fetch('/api/auth/admin-password-reset/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.resetToken || !data?.account) {
+        return { ok: false, error: data?.error || 'Invalid or expired verification code.' };
+      }
+      return {
+        ok: true,
+        resetToken: data.resetToken,
+        account: data.account,
+      };
+    } catch {
+      return { ok: false, error: 'Unable to verify code.' };
+    }
+  };
+
+  const handleAdminResetConfirm = async (
+    resetToken: string,
+    newPassword: string
+  ): Promise<AdminResetConfirmResult> => {
+    try {
+      const res = await fetch('/api/auth/admin-password-reset/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetToken, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.token || !data?.user) {
+        return { ok: false, error: data?.error || 'Failed to reset Administrator password.' };
+      }
+      return {
+        ok: true,
+        token: data.token,
+        user: data.user,
+        adminPasswordConfigured: data.adminPasswordConfigured,
+      };
+    } catch {
+      return { ok: false, error: 'Unable to confirm password reset.' };
+    }
+  };
+
+  const handleCompletePasswordResetSession = (
+    user: UserAccount,
+    token: string,
+    adminPwdConfigured?: boolean
+  ) => {
+    if (typeof adminPwdConfigured === 'boolean') {
+      setAdminPasswordConfigured(adminPwdConfigured);
+    }
+    applyAuthenticatedSession(user, token);
+  };
+
   // Apply theme
   useEffect(() => {
     if (theme === 'dark') {
@@ -1280,7 +1444,7 @@ export default function App() {
   }, [moduleScale]);
 
   useEffect(() => {
-    if (!isFullScreen || currentUser.role === 'viewer') return;
+    if (!isFullScreen || currentUser.role === 'member') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsFullScreen(false);
@@ -1343,40 +1507,27 @@ export default function App() {
     setModuleScale(100);
   };
 
-  // Strict RBAC Tab Enforcement (Live Chat is strictly Admin & Editor only)
+  // Strict RBAC Tab Enforcement per 5-Role Permission Matrix
   useEffect(() => {
-    if (currentUser.role === 'moderator') {
-      if (!['campaigns', 'phone_filter'].includes(activeTab)) {
-        setActiveTab('campaigns');
+    if (currentUser.role === 'member') {
+      if (activeTab !== 'live_chat') {
+        setActiveTab('live_chat');
       }
-    } else if (currentUser.role === 'editor') {
-      if (
-        ![
-          'live_chat',
-          'campaigns',
-          'integrations',
-          'phone_filter',
-          'contacts',
-          'wordpress',
-          'cloud_storage',
-          'team_rbac',
-          'audit_logs',
-        ].includes(activeTab)
-      ) {
-        setActiveTab('campaigns');
-      }
-    } else if (currentUser.role === 'viewer') {
-      if (activeTab !== 'dashboard') {
-        setActiveTab('dashboard');
-      }
-      if (isFullScreen) {
-        setIsFullScreen(false);
+      if (!isFullScreen) {
+        setIsFullScreen(true);
       }
       if (viewMode !== 'portal') {
         setViewMode('portal');
       }
+      return;
     }
-  }, [currentUser.role, activeTab, isFullScreen, viewMode]);
+    if (!canAccessWorkspaceTab(currentUser, activeTab)) {
+      setActiveTab(getDefaultTabForRole(currentUser) as TabId);
+    }
+    if (canAccessWebsiteSettings(currentUser) === 'none' && viewMode !== 'portal') {
+      setViewMode('portal');
+    }
+  }, [currentUser, activeTab, viewMode, isFullScreen]);
 
   // Hydrate Multi-Session Userbots & Backups from server + Subscribe to SSE Live Events
   useEffect(() => {
@@ -1671,13 +1822,10 @@ export default function App() {
     });
 
     evtSource.addEventListener('auth:signup_request', () => {
-      if (
-        authTokenRef.current &&
-        (currentUserRef.current?.role === 'admin' || currentUserRef.current?.role === 'editor')
-      ) {
+      if (authTokenRef.current && canManageTeam(currentUserRef.current)) {
         void fetchAdminUsers(authTokenRef.current, true);
       }
-      if (authTokenRef.current && currentUserRef.current?.role !== 'viewer') {
+      if (authTokenRef.current && canAccessBroadcast(currentUserRef.current)) {
         void fetchOptInLeads(authTokenRef.current);
       }
     });
@@ -1685,7 +1833,7 @@ export default function App() {
     evtSource.addEventListener('signup:telegram_started', (e) => {
       try {
         const payload = JSON.parse((e as MessageEvent).data) as { request?: SignupRequest };
-        if (payload.request) {
+        if (payload.request && canManageTeam(currentUserRef.current)) {
           pushLiveNotification({
             id: `live_tg_start_${payload.request.id}`,
             category: 'approval',
@@ -1695,20 +1843,17 @@ export default function App() {
             targetTab: 'team_rbac',
           });
         }
-        if (
-          authTokenRef.current &&
-          (currentUserRef.current?.role === 'admin' || currentUserRef.current?.role === 'editor')
-        ) {
+        if (authTokenRef.current && canManageTeam(currentUserRef.current)) {
           void fetchAdminUsers(authTokenRef.current, false);
         }
-        if (authTokenRef.current && currentUserRef.current?.role !== 'viewer') {
+        if (authTokenRef.current && canAccessBroadcast(currentUserRef.current)) {
           void fetchOptInLeads(authTokenRef.current);
         }
       } catch {}
     });
 
     evtSource.addEventListener('optin:updated', () => {
-      if (authTokenRef.current && currentUserRef.current?.role !== 'viewer') {
+      if (authTokenRef.current && canAccessBroadcast(currentUserRef.current)) {
         void fetchOptInLeads(authTokenRef.current);
       }
     });
@@ -1892,14 +2037,20 @@ export default function App() {
           Boolean(activeUserId && (c?.assignedModeratorId === activeUserId || c?.assignedToAgentId === activeUserId));
 
         if (
-          (activeRole === 'moderator' || activeRole === 'viewer') &&
+          (activeRole === 'moderator' || activeRole === 'member') &&
           !isAssignedToMe(matched || payload.contact)
         ) {
           return;
         }
 
         if (!matched) {
-          if (payload.contact && (activeRole === 'admin' || activeRole === 'editor' || isAssignedToMe(payload.contact))) {
+          if (
+            payload.contact &&
+            (activeRole === 'super_admin' ||
+              activeRole === 'admin' ||
+              activeRole === 'editor' ||
+              isAssignedToMe(payload.contact))
+          ) {
             matched = payload.contact;
             setContacts((prev) => (prev.some((c) => c.id === matched!.id) ? prev : [matched!, ...prev]));
             if (firebaseUidRef.current) {
@@ -1992,7 +2143,7 @@ export default function App() {
           const allowedRoles = new Set<UserRole>(
             cfg.targetRoles && cfg.targetRoles.length > 0
               ? cfg.targetRoles
-              : ['viewer', 'moderator', 'editor', 'admin']
+              : ['member', 'moderator', 'editor', 'admin', 'super_admin']
           );
           const eligibleUsers = allUsersRef.current.filter(
             (u) => u.status !== 'suspended' && allowedRoles.has(u.role)
@@ -2033,10 +2184,11 @@ export default function App() {
     };
   }, [isLoggedIn, authToken]);
 
-  // Persistence effects — gate shared CRM localStorage writes to privileged Admin/Editor sessions
-  // so scoped Moderator/Viewer tabs never overwrite Admin's localStorage CRM cache.
+  // Persistence effects — gate shared CRM localStorage writes to Super Admin & Admin sessions
+  // so scoped Editor/Moderator/Member tabs never overwrite full localStorage CRM cache.
   const canPersistSharedLocalCrm =
-    isLoggedIn && (currentUser.role === 'admin' || currentUser.role === 'editor');
+    isLoggedIn &&
+    (currentUser.role === 'super_admin' || currentUser.role === 'admin');
   useEffect(() => {
     if (canPersistSharedLocalCrm) storageService.setContacts(contacts);
   }, [contacts, canPersistSharedLocalCrm]);
@@ -2109,8 +2261,8 @@ export default function App() {
     setIsFullScreen(false);
     setViewMode('portal');
     setAuditLogs(storageService.getAuditLogs());
-    // Do NOT wipe shared CRM/chats/localStorage on logout, and ONLY signOut Firebase if Google-linked Admin logs out.
-    if (loggedOutUser?.role === 'admin' && loggedOutUser?.googleLinked) {
+    // Do NOT wipe shared CRM/chats/localStorage on logout, and ONLY signOut Firebase if Google-linked Super Admin/Admin logs out.
+    if ((loggedOutUser?.role === 'super_admin' || loggedOutUser?.role === 'admin') && loggedOutUser?.googleLinked) {
       void signOut(auth).catch(() => {});
     }
   };
@@ -2119,8 +2271,8 @@ export default function App() {
     payload: CreateTeamUserPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || (currentUser.role !== 'admin' && currentUser.role !== 'editor')) {
-      return { ok: false, error: 'Administrator or Editor session required.' };
+    if (!token || !canManageTeam(currentUser)) {
+      return { ok: false, error: 'Super Admin or Admin session required.' };
     }
     try {
       const res = await fetch('/api/auth/users', {
@@ -2154,8 +2306,8 @@ export default function App() {
     updates: UpdateTeamUserPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || (currentUser.role !== 'admin' && currentUser.role !== 'editor')) {
-      return { ok: false, error: 'Administrator or Editor session required.' };
+    if (!token || !canManageTeam(currentUser)) {
+      return { ok: false, error: 'Super Admin or Admin session required.' };
     }
     try {
       const res = await fetch(`/api/auth/users/${encodeURIComponent(userId)}`, {
@@ -2181,8 +2333,8 @@ export default function App() {
 
   const handleDeleteUser = async (userId: string): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || (currentUser.role !== 'admin' && currentUser.role !== 'editor')) {
-      return { ok: false, error: 'Administrator or Editor session required.' };
+    if (!token || !canManageTeam(currentUser)) {
+      return { ok: false, error: 'Super Admin or Admin session required.' };
     }
     try {
       const res = await fetch(`/api/auth/users/${encodeURIComponent(userId)}`, {
@@ -2204,11 +2356,15 @@ export default function App() {
 
   const handleApproveSignup = async (
     requestId: string,
-    role: 'admin' | 'moderator' | 'editor' | 'viewer'
+    role: 'admin' | 'moderator' | 'editor' | 'member',
+    options?: {
+      permissions?: { chatHistory?: boolean };
+      assignedPlatforms?: MessagingPlatform[];
+    }
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || (currentUser.role !== 'admin' && currentUser.role !== 'editor')) {
-      return { ok: false, error: 'Administrator or Editor session required.' };
+    if (!token || !canManageTeam(currentUser)) {
+      return { ok: false, error: 'Super Admin or Admin session required.' };
     }
     try {
       const res = await fetch(`/api/auth/requests/${encodeURIComponent(requestId)}/approve`, {
@@ -2217,7 +2373,13 @@ export default function App() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ role }),
+        body: JSON.stringify({
+          role,
+          ...(options?.permissions ? { permissions: options.permissions } : {}),
+          ...(Array.isArray(options?.assignedPlatforms)
+            ? { assignedPlatforms: options.assignedPlatforms }
+            : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
@@ -2239,8 +2401,8 @@ export default function App() {
 
   const handleRejectSignup = async (requestId: string): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || (currentUser.role !== 'admin' && currentUser.role !== 'editor')) {
-      return { ok: false, error: 'Administrator or Editor session required.' };
+    if (!token || !canManageTeam(currentUser)) {
+      return { ok: false, error: 'Super Admin or Admin session required.' };
     }
     try {
       const res = await fetch(`/api/auth/requests/${encodeURIComponent(requestId)}/reject`, {
@@ -2268,8 +2430,8 @@ export default function App() {
     payload: UpdateAdminCredentialsPayload
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Administrator session required.' };
+    if (!token || currentUser.role !== 'super_admin') {
+      return { ok: false, error: 'Super Admin session required.' };
     }
     try {
       const res = await fetch('/api/auth/admin/credentials', {
@@ -2294,7 +2456,7 @@ export default function App() {
         setAdminPasswordConfigured(data.adminPasswordConfigured);
       }
       await fetchAdminUsers(data.token);
-      storageService.logAction('ADMIN_CREDENTIALS_UPDATED', 'RBAC Security', 'Administrator updated ID/password.', data.user);
+      storageService.logAction('ADMIN_CREDENTIALS_UPDATED', 'RBAC Security', 'Super Admin updated ID/password.', data.user);
       setAuditLogs(storageService.getAuditLogs());
       return { ok: true };
     } catch {
@@ -2306,8 +2468,8 @@ export default function App() {
     payload: AdminTelegramContactConfig
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
-    if (!token || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Administrator session required.' };
+    if (!token || currentUser.role !== 'super_admin') {
+      return { ok: false, error: 'Super Admin session required.' };
     }
     try {
       const res = await fetch('/api/auth/admin/telegram-contact', {
@@ -2461,7 +2623,14 @@ export default function App() {
     entries?: { id: string; contactId: string }[]
   ) => {
     const token = authTokenRef.current;
-    if (!token || currentUser.role !== 'admin' || !Array.isArray(ids) || ids.length === 0) return;
+    if (
+      !token ||
+      (currentUser.role !== 'super_admin' && currentUser.role !== 'admin') ||
+      !Array.isArray(ids) ||
+      ids.length === 0
+    ) {
+      return;
+    }
     try {
       const res = await fetch('/api/crm/chat-history', {
         method: 'DELETE',
@@ -2502,7 +2671,7 @@ export default function App() {
 
   const handleClearAllChatHistory = async () => {
     const token = authTokenRef.current;
-    if (!token || currentUser.role !== 'admin') return;
+    if (!token || (currentUser.role !== 'super_admin' && currentUser.role !== 'admin')) return;
     try {
       const res = await fetch('/api/crm/chat-history', {
         method: 'DELETE',
@@ -2530,7 +2699,7 @@ export default function App() {
   };
 
   const handleDeleteAuditLogs = async (ids: string[]) => {
-    if (currentUser.role !== 'admin' || !Array.isArray(ids) || ids.length === 0) return;
+    if (currentUser.role !== 'super_admin' || !Array.isArray(ids) || ids.length === 0) return;
     const token = authTokenRef.current;
     if (token) {
       await fetch('/api/audit-logs', {
@@ -2551,7 +2720,7 @@ export default function App() {
   };
 
   const handleClearAllAuditLogs = async () => {
-    if (currentUser.role !== 'admin') return;
+    if (currentUser.role !== 'super_admin') return;
     const token = authTokenRef.current;
     if (token) {
       await fetch('/api/audit-logs', {
@@ -2583,14 +2752,10 @@ export default function App() {
             if (Array.isArray(data?.userbots)) setUserbotSessions(data.userbots);
             if (Array.isArray(data?.backups)) setCampaignBackups(data.backups);
           }),
-        token
-          ? fetchSharedCrmState(token, currentUser.role, currentUser.role === 'admin' || currentUser.role === 'editor')
-          : Promise.resolve(),
-        token && currentUser.role !== 'viewer' ? fetchOptInLeads(token) : Promise.resolve(),
-        token ? fetchServerAuditLogs(token) : Promise.resolve(),
-        token && (currentUser.role === 'admin' || currentUser.role === 'editor')
-          ? fetchAdminUsers(token)
-          : Promise.resolve(),
+        token ? fetchSharedCrmState(token, currentUser.role, canAccessContacts(currentUser)) : Promise.resolve(),
+        token && canAccessBroadcast(currentUser) ? fetchOptInLeads(token) : Promise.resolve(),
+        token && canAccessWebsiteSettings(currentUser) !== 'none' ? fetchServerAuditLogs(token) : Promise.resolve(),
+        token && canManageTeam(currentUser) ? fetchAdminUsers(token) : Promise.resolve(),
       ]);
     } finally {
       setIsRefreshingApp(false);
@@ -2600,7 +2765,7 @@ export default function App() {
   const handleClearCache = async () => {
     storageService.clearAppCache();
     await handleRefreshApp();
-    if (currentUser.role === 'admin' || currentUser.role === 'editor') {
+    if (canAccessWebsiteSettings(currentUser) !== 'none') {
       storageService.logAction(
         'APP_CACHE_CLEARED',
         'System Performance',
@@ -2611,7 +2776,7 @@ export default function App() {
     }
   };
 
-  const canAssignContacts = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const canAssignContacts = canAssignContactsToTeam(currentUser);
 
   const pickNextModeratorId = (
     cfg: ModeratorRoutingConfig,
@@ -2623,7 +2788,7 @@ export default function App() {
         ? targetRoles
         : cfg.targetRoles && cfg.targetRoles.length > 0
         ? cfg.targetRoles
-        : ['viewer', 'moderator', 'editor', 'admin']
+        : ['member', 'moderator', 'editor', 'admin']
     );
     const eligible = usersList.filter((u) => u.status !== 'suspended' && allowedRoles.has(u.role));
     if (!cfg.enabled || cfg.mode === 'manual' || eligible.length === 0) {
@@ -2811,7 +2976,7 @@ export default function App() {
     const allowedRoles = new Set<UserRole>(
       moderatorRouting.targetRoles && moderatorRouting.targetRoles.length > 0
         ? moderatorRouting.targetRoles
-        : ['viewer', 'moderator', 'editor', 'admin']
+        : ['member', 'moderator', 'editor', 'admin']
     );
     const mods = allUsers.filter((u) => u.status !== 'suspended' && allowedRoles.has(u.role));
     const shouldAutoRoute =
@@ -3732,7 +3897,7 @@ export default function App() {
       if (!token) return { ok: false, error: 'Authentication required.' };
       lastLiveSyncAtRef.current = Date.now();
       try {
-        if (role === 'admin' || role === 'editor') {
+        if (role) {
           const syncRes = await fetch('/api/inbox/sync-live', {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}` },
@@ -4116,7 +4281,7 @@ export default function App() {
     const activeRoles: UserRole[] =
       targetRoles && targetRoles.length > 0
         ? targetRoles
-        : ['viewer', 'moderator', 'editor', 'admin'];
+        : ['member', 'moderator', 'editor', 'admin'];
     const pool = allUsers.filter((u) => u.status !== 'suspended' && activeRoles.includes(u.role));
     if (pool.length === 0) return 0;
 
@@ -4350,17 +4515,7 @@ export default function App() {
     setAuditLogs(storageService.getAuditLogs());
   };
 
-  const canAccessTab = (tab: TabId): boolean => {
-    if (currentUser.role === 'admin') return true;
-    if (currentUser.role === 'editor') return tab !== 'dashboard';
-    if (currentUser.role === 'moderator') {
-      return ['campaigns', 'phone_filter'].includes(tab);
-    }
-    if (currentUser.role === 'viewer') {
-      return tab === 'dashboard';
-    }
-    return false;
-  };
+  const canAccessTab = (tab: TabId): boolean => canAccessWorkspaceTab(currentUser, tab);
 
   const handleAddTargetsToTelethon = useCallback(
     (incoming: TelethonQueuedTarget[]) => {
@@ -4401,7 +4556,7 @@ export default function App() {
         }
         return merged;
       });
-      if (currentUser.role === 'admin' || currentUser.role === 'editor') {
+      if (canUseIntegrationPlatform(currentUser, 'telegram')) {
         setIntegrationsRouting({
           platform: 'telegram',
           telegramSubTab: 'telegram_settings',
@@ -4410,18 +4565,12 @@ export default function App() {
         setActiveTab('integrations');
       }
     },
-    [currentUser.role]
+    [currentUser]
   );
 
   const effectiveTab: TabId = canAccessTab(activeTab)
     ? activeTab
-    : currentUser.role === 'moderator'
-    ? 'campaigns'
-    : currentUser.role === 'editor'
-    ? 'campaigns'
-    : currentUser.role === 'viewer'
-    ? 'dashboard'
-    : 'dashboard';
+    : (getDefaultTabForRole(currentUser) as TabId);
 
   const applyModuleRoutePath = useCallback(
     (routePath: string) => {
@@ -4501,8 +4650,8 @@ export default function App() {
       }
     }
 
-    // 2. Pending Signup Approvals (Admin & Editor)
-    if (role === 'admin' || role === 'editor') {
+    // 2. Pending Signup Approvals (Super Admin & Admin ONLY)
+    if (canManageTeam(currentUser)) {
       for (const reqItem of signupRequests) {
         if (reqItem.status === 'pending') {
           list.push({
@@ -4518,11 +4667,10 @@ export default function App() {
       }
     }
 
-    // 3. Unread Customer Messages (Admin, Editor, Viewer/Moderator-assigned)
+    // 3. Unread Customer Messages (All 5 Live Chat roles, respecting server-scoped contacts)
     if (canAccessTab('live_chat')) {
       for (const c of contacts) {
         if (c.isArchived) continue;
-        if ((role === 'moderator' || role === 'viewer') && c.assignedModeratorId !== currentUser.id) continue;
         const thread = chats[c.id] || [];
         const unreadMsgs = thread.filter((m) => m.sender === 'contact' && m.status !== 'read');
         if (unreadMsgs.length > 0) {
@@ -4686,6 +4834,12 @@ export default function App() {
         onOneClickPlatformLogin={handleOneClickPlatformLogin}
         onSignupRequest={handleSignupRequest}
         onBootstrapAdmin={handleBootstrapAdmin}
+        onAdminResetCheckEmail={handleAdminResetCheckEmail}
+        onAdminResetVerifyGoogle={handleAdminResetVerifyGoogle}
+        onAdminResetRequestCode={handleAdminResetRequestCode}
+        onAdminResetVerifyCode={handleAdminResetVerifyCode}
+        onAdminResetConfirm={handleAdminResetConfirm}
+        onCompletePasswordResetSession={handleCompletePasswordResetSession}
         publicAuthConfig={publicAuthConfig}
         adminPasswordConfigured={adminPasswordConfigured}
         firebaseAuthLoading={firebaseAuthLoading}
@@ -4812,8 +4966,9 @@ export default function App() {
   }
 
   const hasCustomLayoutSize = sidebarWidth !== 256 || moduleWidthPct !== 100 || moduleScale !== 100;
-  const isViewerLockedFullScreen = false;
-  const hideWorkspaceChrome = isFullScreen;
+  const isMemberLockedFullScreen = currentUser.role === 'member';
+  const effectiveFullScreen = isMemberLockedFullScreen || isFullScreen;
+  const hideWorkspaceChrome = effectiveFullScreen;
 
   return (
     <div className="h-screen overflow-hidden bg-neutral-100 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col font-sans transition-colors">
@@ -4839,12 +4994,19 @@ export default function App() {
           onOpenQuickCampaign={() => {
             if (canAccessTab('campaigns')) setActiveTab('campaigns');
           }}
+          onNavigateToContacts={() => {
+            if (canAccessTab('contacts')) setActiveTab('contacts');
+          }}
           onNavigateToCrmInbox={() => {
             if (canAccessTab('live_chat')) setActiveTab('live_chat');
           }}
           firebaseUser={authReady ? firebaseUser : null}
-          onGoogleSignIn={currentUser.role === 'admin' ? handleGoogleSignIn : undefined}
-          onGoogleSignOut={currentUser.role === 'admin' ? handleGoogleSignOut : undefined}
+          onGoogleSignIn={
+            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignIn : undefined
+          }
+          onGoogleSignOut={
+            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignOut : undefined
+          }
           onClearCache={handleClearCache}
           onRefreshApp={handleRefreshApp}
           isRefreshingApp={isRefreshingApp}
@@ -4864,9 +5026,11 @@ export default function App() {
               currentUser={currentUser}
               width={sidebarWidth}
               unreadChatCount={
-                currentUser.role === 'moderator' || currentUser.role === 'viewer'
-                  ? 0
-                  : contacts.filter((c) => !c.assignedModeratorId).length
+                contacts.filter(
+                  (c) =>
+                    !c.isArchived &&
+                    (chats[c.id] || []).some((m) => m.sender === 'contact' && m.status !== 'read')
+                ).length
               }
               activeCampaignCount={campaigns.filter((c) => c.status === 'running').length}
               onLogout={handleLogout}
@@ -4929,8 +5093,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Main Dashboard Workspace Controls: Hidden completely for Viewer locked full-screen chat mode */}
-          {!isViewerLockedFullScreen && (
+          {/* Main Dashboard Workspace Controls: Hidden completely for Member locked full-screen chat mode */}
+          {!isMemberLockedFullScreen && (
             <div className="shrink-0 px-4 py-1.5 border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 text-xs z-20">
               <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
                 <span className="font-semibold text-neutral-800 dark:text-neutral-100 capitalize">
@@ -5016,8 +5180,8 @@ export default function App() {
           >
             <div
               style={{
-                width: isViewerLockedFullScreen ? '100%' : `${moduleWidthPct}%`,
-                zoom: isViewerLockedFullScreen ? 1 : moduleScale / 100,
+                width: isMemberLockedFullScreen ? '100%' : `${moduleWidthPct}%`,
+                zoom: isMemberLockedFullScreen ? 1 : moduleScale / 100,
               }}
               className={
                 effectiveTab === 'live_chat'
@@ -5026,7 +5190,7 @@ export default function App() {
               }
             >
               {/* Portal View Module Drag Resizer Handle (Right Edge) */}
-              {!isViewerLockedFullScreen && (
+              {!isMemberLockedFullScreen && (
                 <div
                   role="separator"
                   aria-orientation="vertical"
@@ -5053,7 +5217,7 @@ export default function App() {
                   )}
                 </div>
               )}
-            {effectiveTab === 'dashboard' && (currentUser.role === 'admin' || currentUser.role === 'viewer') && (
+            {effectiveTab === 'dashboard' && canAccessTab('dashboard') && (
               <DashboardOverview
                 campaigns={campaigns}
                 contacts={contacts}
@@ -5331,6 +5495,11 @@ export default function App() {
                 onUpdateContact={handleUpdateContact}
                 onDeleteChatHistoryIds={handleDeleteChatHistoryIds}
                 onClearAllChatHistory={handleClearAllChatHistory}
+                isFullScreen={effectiveFullScreen}
+                isFullScreenLocked={isMemberLockedFullScreen}
+                onToggleFullScreen={
+                  isMemberLockedFullScreen ? undefined : () => setIsFullScreen((prev) => !prev)
+                }
                 onLogout={handleLogout}
               />
             )}

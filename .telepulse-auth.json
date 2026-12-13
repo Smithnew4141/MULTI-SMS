@@ -1,21 +1,42 @@
 {
   "admin": {
     "id": "usr_admin",
-    "username": "Admin4141",
-    "name": "Admin4141",
+    "username": "administration",
+    "name": "Administration",
     "email": "hidden25soul@gmail.com",
-    "role": "admin",
+    "role": "super_admin",
     "status": "approved",
     "googleLinked": true,
     "avatar": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=120&auto=format&fit=crop&q=80",
     "department": "Executive Operations",
     "assignedPort": 200,
-    "passwordSalt": "b65b9095d7c6bc895310d31f3c16e8f0",
-    "passwordHash": "926e698758cb7ac0cf307bdd2192e159d915bdb0cebd3d1a3c8673e2a4d1a4d9c517d585c04ad754752de768265ff3dd2570187c1c5972bb283164f569c9e6b0",
-    "tokenVersion": 1,
+    "permissions": {
+      "chatHistory": true
+    },
+    "assignedPlatforms": [
+      "telegram",
+      "whatsapp",
+      "viber",
+      "textnow",
+      "google_voice",
+      "sms",
+      "messenger",
+      "instagram",
+      "tiktok",
+      "snapchat"
+    ],
+    "passwordSalt": "69f077810c91d00c04be4aeef28670ce",
+    "passwordHash": "0587f0d9a22df6aead22e7c8febbd0b10de8bc7487d85b1953f2c472d291178e715d7442e693bfb3ece4fe0f92bce0191254417afce8c295c3b893f44f590111",
+    "tokenVersion": 2,
     "createdAt": "2026-12-02T13:17:23.144Z"
   },
   "users": [],
   "signupRequests": [],
+  "optInLeads": [],
+  "adminTelegramContact": {
+    "handle": "@Admin4141",
+    "url": "https://t.me/Admin4141",
+    "label": "Contact Admin"
+  },
   "sessionSecret": "eea388e3dea6b178ab242a5d302872a3ca13a12d7ace72501769c4b56cae4777"
 }

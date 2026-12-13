@@ -39,6 +39,7 @@ import {
 import { translations, SupportedLanguage } from '../translations';
 import { exportToExcel, exportToCSV } from '../services/telegramService';
 import { OmnichannelBroadcastPanel } from './OmnichannelBroadcastPanel';
+import { canDeleteCampaignBackups, canUseIntegrationPlatform } from '../utils/rbac';
 
 interface CampaignManagerProps {
   campaigns: Campaign[];
@@ -114,6 +115,9 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
   onUserbotUpdated,
 }) => {
   const t = translations.en;
+  const canDeleteBackups = canDeleteCampaignBackups(currentUser);
+  const canUseTelegramCampaigns =
+    currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram');
 
   const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns'>('omnichannel');
 
@@ -673,13 +677,15 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
           )}
           <button
             onClick={() => {
+              if (!canUseTelegramCampaigns) return;
               setBroadcastSubTab('telegram_campaigns');
               setSelectedSessionIds(healthySessions.map((s) => s.id));
               setIsModalOpen(true);
             }}
-            disabled={currentUser.role === 'viewer'}
+            disabled={currentUser.role === 'member' || !canUseTelegramCampaigns}
+            title={!canUseTelegramCampaigns ? 'Telegram is not in your assigned Editor platforms' : undefined}
             className={`flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg text-white transition-all whitespace-nowrap shrink-0 ${
-              currentUser.role === 'viewer'
+              currentUser.role === 'member' || !canUseTelegramCampaigns
                 ? 'bg-neutral-400 dark:bg-neutral-700 cursor-not-allowed opacity-60'
                 : 'bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20'
             }`}
@@ -705,18 +711,20 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
           <span>1. Bulk Message Broadcast</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setBroadcastSubTab('telegram_campaigns')}
-          className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-            broadcastSubTab === 'telegram_campaigns'
-              ? 'bg-sky-600 text-white shadow-sm'
-              : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>2. Telegram Campaigns &amp; Recovery ({campaigns.length})</span>
-        </button>
+        {canUseTelegramCampaigns && (
+          <button
+            type="button"
+            onClick={() => setBroadcastSubTab('telegram_campaigns')}
+            className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              broadcastSubTab === 'telegram_campaigns'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>2. Telegram Campaigns &amp; Recovery ({campaigns.length})</span>
+          </button>
+        )}
       </div>
 
       {broadcastSubTab === 'omnichannel' && (
@@ -794,7 +802,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {(botStatus?.pendingRecoveryCount ?? 0) > 0 && currentUser.role !== 'viewer' && (
+            {(botStatus?.pendingRecoveryCount ?? 0) > 0 && currentUser.role !== 'member' && (
               <button
                 type="button"
                 onClick={() => void handleRetryConsentQueue()}
@@ -867,7 +875,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={checkingSessionId === ub.id || currentUser.role === 'viewer'}
+                      disabled={checkingSessionId === ub.id || currentUser.role === 'member'}
                       onClick={() => handleCheckSpambot(ub)}
                       className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 disabled:opacity-50 whitespace-nowrap"
                     >
@@ -875,7 +883,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={recoveringSessionId === ub.id || currentUser.role === 'viewer'}
+                      disabled={recoveringSessionId === ub.id || currentUser.role === 'member'}
                       onClick={() => handleRecoverSession(ub)}
                       className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 whitespace-nowrap"
                     >
@@ -905,7 +913,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                 {campaignBackups.filter((b) => !b.restoredAt).length} Pending Recovery · {campaignBackups.length} Total
               </span>
 
-              {onDeleteAllBackups && currentUser.role !== 'viewer' && (
+              {onDeleteAllBackups && canDeleteBackups && (
                 <>
                   {campaignBackups.some((b) => Boolean(b.restoredAt)) && (
                     <button
@@ -1003,7 +1011,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                         </span>
                       )}
 
-                      {onDeleteBackup && currentUser.role !== 'viewer' && (
+                      {onDeleteBackup && canDeleteBackups && (
                         confirmDeleteBackupId === bkp.id ? (
                           <div className="flex items-center gap-1">
                             <button
@@ -1093,7 +1101,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
 
                         <button
                           type="button"
-                          disabled={recoveringBotBackupId === bkp.id || currentUser.role === 'viewer'}
+                          disabled={recoveringBotBackupId === bkp.id || currentUser.role === 'member'}
                           onClick={() => void handleRecoverBackupViaBot(bkp)}
                           title="Deliver ready contacts via Bot Pool and queue unconsented contacts into Consent Recovery"
                           className="px-3 py-1.5 text-[11px] font-semibold rounded bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white flex items-center gap-1"
@@ -1226,7 +1234,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
 
                       <button
                         onClick={() => onUpdateCampaignStatus(camp.id, 'paused')}
-                        disabled={currentUser.role === 'viewer'}
+                        disabled={currentUser.role === 'member'}
                         className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300"
                         title="Pause Campaign"
                       >
@@ -1238,7 +1246,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                   {camp.status === 'paused' && (
                     <button
                       onClick={() => onUpdateCampaignStatus(camp.id, 'running')}
-                      disabled={currentUser.role === 'viewer'}
+                      disabled={currentUser.role === 'member'}
                       className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                       title="Resume Campaign"
                     >
@@ -1274,7 +1282,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                     <span>Excel</span>
                   </button>
 
-                  {currentUser.role !== 'viewer' && (
+                  {currentUser.role !== 'member' && (
                     <button
                       onClick={() => onDeleteCampaign(camp.id)}
                       className="p-2 rounded-lg text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"

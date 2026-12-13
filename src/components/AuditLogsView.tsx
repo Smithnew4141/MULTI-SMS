@@ -15,7 +15,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
   onDeleteSelectedLogs,
   onClearAllLogs,
 }) => {
-  const isAdmin = currentUser?.role === 'admin';
+  const isAdmin = currentUser?.role === 'super_admin';
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);

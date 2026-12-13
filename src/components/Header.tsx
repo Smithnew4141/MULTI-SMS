@@ -24,6 +24,7 @@ import {
 import { UserAccount, UserRole, GoogleContactsSync, TelegramBotConfig } from '../types';
 import { translations, SupportedLanguage } from '../translations';
 import { LanguageSelector } from './LanguageSelector';
+import { canAccessWorkspaceTab, ROLE_LABELS } from '../utils/rbac';
 
 interface HeaderProps {
   currentUser: UserAccount;
@@ -42,6 +43,7 @@ interface HeaderProps {
   onToggleViewMode: () => void;
   onOpenQuickFilter: () => void;
   onOpenQuickCampaign: () => void;
+  onNavigateToContacts?: () => void;
   onNavigateToCrmInbox: () => void;
   firebaseUser?: {
     displayName?: string | null;
@@ -73,6 +75,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleViewMode,
   onOpenQuickFilter,
   onOpenQuickCampaign,
+  onNavigateToContacts,
   onNavigateToCrmInbox,
   firebaseUser,
   onGoogleSignIn,
@@ -116,13 +119,14 @@ export const Header: React.FC<HeaderProps> = ({
 
   const getRoleBadgeStyle = (role: UserRole) => {
     switch (role) {
+      case 'super_admin':
       case 'admin':
         return 'text-amber-500 dark:text-amber-400 font-semibold';
       case 'moderator':
         return 'text-purple-500 dark:text-purple-400 font-semibold';
       case 'editor':
         return 'text-cyan-500 dark:text-cyan-400 font-semibold';
-      case 'viewer':
+      case 'member':
         return 'text-emerald-500 dark:text-emerald-400 font-semibold';
     }
   };
@@ -168,80 +172,53 @@ export const Header: React.FC<HeaderProps> = ({
           </button>
         </div>
 
-        {/* Center: Quick action buttons filtered by role */}
+        {/* Center: Quick action buttons filtered by Role Permission Matrix */}
         <div className="hidden xl:flex items-center gap-2">
-          {currentUser.role === 'moderator' && (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={onOpenQuickCampaign}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-white bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20 transition-all whitespace-nowrap shrink-0"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>{t.newCampaign}</span>
-              </button>
-              <button
-                onClick={onOpenQuickFilter}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
-                <span>{t.filterPhones}</span>
-              </button>
-            </div>
+          {canAccessWorkspaceTab(currentUser, 'campaigns') && (
+            <button
+              onClick={onOpenQuickCampaign}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-white bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20 transition-all whitespace-nowrap shrink-0"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>{t.newCampaign}</span>
+            </button>
           )}
 
-          {/* Rule 2: Editor manages SMS campaigns, filters numbers, and handles contact lists */}
-          {currentUser.role === 'editor' && (
-            <div className="flex items-center gap-1.5">
-              <button
-                onClick={onOpenQuickCampaign}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-white bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20 transition-all"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>{t.newCampaign}</span>
-              </button>
-              <button
-                onClick={onOpenQuickFilter}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors"
-              >
-                <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
-                <span>{t.filterPhones}</span>
-              </button>
-              <button
-                onClick={onNavigateToCrmInbox}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
-              >
-                <Users className="w-3.5 h-3.5 text-emerald-500" />
-                <span>{t.contacts}</span>
-              </button>
-            </div>
+          {canAccessWorkspaceTab(currentUser, 'phone_filter') && (
+            <button
+              onClick={onOpenQuickFilter}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
+              <span>{t.filterPhones}</span>
+            </button>
           )}
 
-          {/* Rule 1: Admin controls everything */}
-          {currentUser.role === 'admin' && (
-            <>
-              <button
-                onClick={onOpenQuickFilter}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors"
-              >
-                <PhoneCall className="w-3.5 h-3.5 text-sky-500" />
-                <span>{t.filterPhones}</span>
-              </button>
+          {canAccessWorkspaceTab(currentUser, 'contacts') && onNavigateToContacts && (
+            <button
+              onClick={onNavigateToContacts}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Users className="w-3.5 h-3.5 text-indigo-500" />
+              <span>{t.contacts}</span>
+            </button>
+          )}
 
-              <button
-                onClick={onOpenQuickCampaign}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md text-white bg-sky-600 hover:bg-sky-500 shadow-sm shadow-sky-600/20 transition-all"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>{t.newCampaign}</span>
-              </button>
-            </>
+          {canAccessWorkspaceTab(currentUser, 'live_chat') && (
+            <button
+              onClick={onNavigateToCrmInbox}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors whitespace-nowrap shrink-0"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Live Chat</span>
+            </button>
           )}
         </div>
 
         {/* Right side: Sync, Language, Theme, Role Switcher, Logout */}
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* Linked Google AI Studio Account Badge / Sign-In (Admin Only) */}
-          {currentUser.role === 'admin' &&
+          {/* Linked Google AI Studio Account Badge / Sign-In (Super Admin / Admin) */}
+          {(currentUser.role === 'super_admin' || currentUser.role === 'admin') &&
             (firebaseUser ? (
               <button
                 type="button"
@@ -268,8 +245,8 @@ export const Header: React.FC<HeaderProps> = ({
               )
             ))}
 
-          {/* Google Contacts Sync Indicator (Admin Only) */}
-          {currentUser.role === 'admin' && (
+          {/* Google Contacts Sync Indicator (Super Admin & Admin) */}
+          {(currentUser.role === 'super_admin' || currentUser.role === 'admin') && (
             <button
               onClick={handleSyncClick}
               disabled={syncing}
@@ -344,7 +321,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {currentUser.name}
                 </div>
                 <div className={`text-[10px] uppercase tracking-wider ${getRoleBadgeStyle(currentUser.role)}`}>
-                  {currentUser.role}
+                  {ROLE_LABELS[currentUser.role] || currentUser.role}
                 </div>
               </div>
               <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
@@ -362,13 +339,15 @@ export const Header: React.FC<HeaderProps> = ({
                     Port: {currentUser.assignedPort} · {currentUser.department}
                   </div>
                   <div className="mt-1.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 rounded">
-                    {currentUser.role === 'admin'
-                      ? 'Admin: Full control & administrator provisioning'
-                      : currentUser.role === 'moderator'
-                      ? 'Moderator: Campaigns & contact filtering'
+                    {currentUser.role === 'super_admin'
+                      ? 'Super Admin: Full website settings, admin provisioning, platform integrations, campaigns, live chat & history'
+                      : currentUser.role === 'admin'
+                      ? 'Admin: Limited website settings, create Editor/Moderator, integration rules, control ops, live chat & history'
                       : currentUser.role === 'editor'
-                      ? 'Editor: User provisioning, live chat, campaigns, multi-API, WordPress, cloud & audit logs'
-                      : 'Viewer: Read-only analytics overview'}
+                      ? 'Editor: Assigned platforms, campaigns, contacts, filtering, broadcast, live chat & permission-based history'
+                      : currentUser.role === 'moderator'
+                      ? 'Moderator: Campaigns, contacts, filtering, broadcast, live chat, chat history & fullscreen chat'
+                      : 'Member: Live chat & fullscreen chat'}
                   </div>
                 </div>
 

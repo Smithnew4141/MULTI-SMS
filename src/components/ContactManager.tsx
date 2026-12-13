@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users,
   Search,
@@ -62,6 +62,13 @@ import {
 } from '../services/telegramService';
 import { translations, SupportedLanguage } from '../translations';
 import { OMNICHANNEL_PLATFORMS, ContactPlatformStatus, getPlatformMeta } from './PlatformBadge';
+import {
+  canAssignContactsToTeam,
+  canDeleteAllContacts,
+  canUseIntegrationPlatform,
+  getEffectiveAssignedPlatforms,
+  getOperationalAccess,
+} from '../utils/rbac';
 
 interface ContactManagerProps {
   contacts: Contact[];
@@ -126,7 +133,11 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   onSendToTelethonEngine,
 }) => {
   const t = translations.en;
-  const canAssignContacts = currentUser.role === 'admin' || currentUser.role === 'editor';
+  const canAssignContacts = canAssignContactsToTeam(currentUser);
+  const canDeleteAll = canDeleteAllContacts(currentUser);
+  const operationalAccess = getOperationalAccess(currentUser);
+  const allowedPlatforms = useMemo(() => getEffectiveAssignedPlatforms(currentUser), [currentUser]);
+  const canUseTelegram = currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram');
   const assignableUsers = allUsers.filter((u) => u.status !== 'suspended');
   const [selectedContactIds, setSelectedContactIds] = useState<string[]>([]);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
@@ -138,7 +149,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   const [distributionRoles, setDistributionRoles] = useState<UserRole[]>(
     moderatorRouting?.targetRoles && moderatorRouting.targetRoles.length > 0
       ? moderatorRouting.targetRoles
-      : ['viewer', 'moderator', 'editor', 'admin']
+      : ['member', 'moderator', 'editor', 'admin']
   );
   const [isDeleteAllModalOpen, setIsDeleteAllModalOpen] = useState(false);
   const resolvedBulkTargetId =
@@ -212,13 +223,19 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   const [formCompany, setFormCompany] = useState('');
   const [formEmail, setFormEmail] = useState('');
   const [formTelegram, setFormTelegram] = useState('');
-  const [formPlatform, setFormPlatform] = useState<MessagingPlatform>('telegram');
+  const [formPlatform, setFormPlatform] = useState<MessagingPlatform>(() => allowedPlatforms[0] || 'telegram');
   const [formChannelStatus, setFormChannelStatus] = useState<ChannelActiveStatus>('active');
   const [formStage, setFormStage] = useState<LeadStage>('lead');
   const [formOptIn, setFormOptIn] = useState<OptInStatus>('explicit_opt_in');
   const [formTags, setFormTags] = useState('New Lead');
   const [formGroup, setFormGroup] = useState<string>('VIP Enterprise Clients');
   const [formAgent, setFormAgent] = useState<string>(currentUser.id);
+
+  useEffect(() => {
+    if (!allowedPlatforms.includes(formPlatform) && allowedPlatforms.length > 0) {
+      setFormPlatform(allowedPlatforms[0]);
+    }
+  }, [allowedPlatforms, formPlatform]);
 
   // CSV/Excel Import & Opt-In/Opt-Out Automation State
   const [importFileName, setImportFileName] = useState('');
@@ -260,6 +277,9 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
       (selectedTelegramFilter === 'verified' && c.hasTelegram) ||
       (selectedTelegramFilter === 'unverified' && !c.hasTelegram);
     const contactPlatform: MessagingPlatform = c.platform || 'telegram';
+    if (operationalAccess === 'assigned' && !canUseIntegrationPlatform(currentUser, contactPlatform)) {
+      return false;
+    }
     const matchesPlatform =
       selectedPlatformFilter === 'all' || contactPlatform === selectedPlatformFilter;
     const activeCh = isContactChannelActive(c);
@@ -767,17 +787,23 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
               Directory &amp; Groups
             </span>
             <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
-              currentUser.role === 'admin'
+              currentUser.role === 'super_admin' || currentUser.role === 'admin'
                 ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400'
                 : currentUser.role === 'editor'
                 ? 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400'
-                : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                : currentUser.role === 'moderator'
+                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
             }`}>
-              {currentUser.role === 'admin'
-                ? 'Admin Mode'
+              {currentUser.role === 'super_admin'
+                ? 'Super Admin Mode · Full'
+                : currentUser.role === 'admin'
+                ? 'Admin Mode · Control'
                 : currentUser.role === 'editor'
-                ? 'Editor Mode'
-                : 'Viewer Mode'}
+                ? 'Editor Mode · Assigned'
+                : currentUser.role === 'moderator'
+                ? 'Moderator Mode'
+                : 'Member Mode'}
             </span>
           </div>
           <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
@@ -785,8 +811,8 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
           </p>
         </div>
 
-        {/* Live Chat Direct Navigation Link Button (Admin & Editor only) */}
-        {onNavigateToLiveChat && canAssignContacts && (
+        {/* Live Chat Direct Navigation Link Button */}
+        {onNavigateToLiveChat && currentUser.role !== 'member' && (
           <button
             onClick={() => onNavigateToLiveChat()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors shadow-sm shrink-0"
@@ -880,11 +906,12 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                 onChange={(e) => setSelectedPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
                 className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
               >
-                <option value="all">All Platforms</option>
-                <option value="telegram">Telegram</option>
-                {OMNICHANNEL_PLATFORMS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
+                <option value="all">
+                  {operationalAccess === 'assigned' ? 'All Assigned Platforms' : 'All Platforms'}
+                </option>
+                {allowedPlatforms.map((platId) => (
+                  <option key={platId} value={platId}>
+                    {getPlatformMeta(platId).name}
                   </option>
                 ))}
               </select>
@@ -918,7 +945,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
 
             {/* Buttons: Add Contact, Import, Export */}
             <div className="flex items-center gap-2 flex-wrap">
-              {currentUser.role !== 'viewer' && (
+              {currentUser.role !== 'member' && (
                 <>
                   <button
                     onClick={() => setIsAddModalOpen(true)}
@@ -1042,7 +1069,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                     <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
                       Distribute Across Roles:
                     </span>
-                    {(['viewer', 'moderator', 'editor', 'admin'] as UserRole[]).map((roleKey) => {
+                    {(['member', 'moderator', 'editor', 'admin'] as UserRole[]).map((roleKey) => {
                       const activeCount = assignableUsers.filter((u) => u.role === roleKey).length;
                       const checked = distributionRoles.includes(roleKey);
                       return (
@@ -1154,7 +1181,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {currentUser.role !== 'viewer' && onBulkOptContacts && (
+              {currentUser.role !== 'member' && onBulkOptContacts && (
                 <>
                   <button
                     type="button"
@@ -1196,7 +1223,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                 </>
               )}
 
-              {currentUser.role !== 'viewer' && onDeleteAllContacts && (
+              {canDeleteAll && onDeleteAllContacts && (
                 <button
                   type="button"
                   disabled={contacts.length === 0}
@@ -1208,7 +1235,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                 </button>
               )}
 
-              {onSaveAudienceList && currentUser.role !== 'viewer' && (
+              {onSaveAudienceList && currentUser.role !== 'member' && (
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
@@ -1238,7 +1265,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   {selectedContactIds.length} Selected
                 </span>
 
-                {currentUser.role !== 'viewer' && (
+                {currentUser.role !== 'member' && (
                   confirmDeleteSelected ? (
                     <div className="flex items-center gap-1.5">
                       <button
@@ -1279,7 +1306,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   )
                 )}
 
-                {currentUser.role !== 'viewer' && onBulkOptContacts && (
+                {currentUser.role !== 'member' && onBulkOptContacts && (
                   <>
                     <button
                       type="button"
@@ -1308,7 +1335,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   </>
                 )}
 
-                {currentUser.role !== 'viewer' && groups.length > 0 && (
+                {currentUser.role !== 'member' && groups.length > 0 && (
                   <div className="flex items-center gap-1">
                     <select
                       value={bulkGroupTarget || groups[0]?.name || ''}
@@ -1371,7 +1398,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   </div>
                 )}
 
-                {onSendToTelethonEngine && (
+                {onSendToTelethonEngine && canUseTelegram && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1584,7 +1611,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                                     <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200">
                                       {platMeta.name}
                                     </span>
-                                    {currentUser.role !== 'viewer' ? (
+                                    {currentUser.role !== 'member' ? (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1679,7 +1706,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                                   ? 'Opted-In'
                                   : 'Implicit'}
                               </span>
-                              {currentUser.role !== 'viewer' && (
+                              {currentUser.role !== 'member' && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -1712,7 +1739,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                                   <MessageSquare className="w-3.5 h-3.5" />
                                 </button>
                               )}
-                              {currentUser.role !== 'viewer' && (
+                              {currentUser.role !== 'member' && (
                                 <button
                                   onClick={() => onDeleteContact(contact.id)}
                                   className="p-1.5 rounded-md text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950 transition-colors"
@@ -1747,7 +1774,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
               </p>
             </div>
 
-            {currentUser.role !== 'viewer' && (
+            {currentUser.role !== 'member' && (
               <button
                 onClick={() => setIsNewGroupModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-500 shadow-sm"
@@ -1791,7 +1818,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                           {memberCount} members
                         </span>
 
-                        {currentUser.role !== 'viewer' && (
+                        {currentUser.role !== 'member' && (
                           confirmDeleteGroupId === grp.id ? (
                             <div className="flex items-center gap-1">
                               <button
@@ -1912,10 +1939,9 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                     onChange={(e) => setFormPlatform(e.target.value as MessagingPlatform)}
                     className="w-full mt-1 px-3 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950"
                   >
-                    <option value="telegram">Telegram</option>
-                    {OMNICHANNEL_PLATFORMS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
+                    {allowedPlatforms.map((platId) => (
+                      <option key={platId} value={platId}>
+                        {getPlatformMeta(platId).name}
                       </option>
                     ))}
                   </select>

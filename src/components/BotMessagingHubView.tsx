@@ -145,7 +145,7 @@ export const BotMessagingHubView: React.FC<BotMessagingHubViewProps> = ({
   const [registeringWebhook, setRegisteringWebhook] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const isViewer = currentUser.role === 'viewer';
+  const isViewer = currentUser.role === 'member';
 
   const refreshConsentStatus = useCallback(async (silent = false) => {
     if (!silent) setLoadingStatus(true);
