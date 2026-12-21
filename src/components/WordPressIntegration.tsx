@@ -344,35 +344,46 @@ class TelePulse_CRM_Standalone_Plugin {
             </div>
         </div>
         <script>
+        function tpAppendLog(term, text, color) {
+            var line = document.createElement('div');
+            line.style.color = color || '#cbd5e1';
+            line.textContent = text;
+            term.appendChild(line);
+            term.scrollTop = term.scrollHeight;
+        }
         function tpStartSend() {
             var nums = document.getElementById('tp-w-nums').value.split(/[\\n,]+/).map(s=>s.trim()).filter(s=>s.length>5);
             var msg = document.getElementById('tp-w-msg').value;
             var del = parseInt(document.getElementById('tp-w-del').value,10)||4;
             var term = document.getElementById('tp-w-term');
             var btn = document.getElementById('tp-w-btn');
-            if(nums.length === 0){ term.innerHTML += '<div style="color:#f87171;">[Error] Please enter at least one valid phone number.</div>'; return; }
+            var nonce = '<?php echo esc_js(wp_create_nonce("telepulse_ajax_nonce")); ?>';
+            if(nums.length === 0){ tpAppendLog(term, '[Error] Please enter at least one valid phone number.', '#f87171'); return; }
             btn.disabled = true; btn.innerText = 'Sending...';
             var idx = 0;
             function sendNext() {
                 if(idx >= nums.length) {
                     btn.disabled = false; btn.innerText = 'Start Live Message Dispatch';
-                    term.innerHTML += '<div style=\"color:#34d399;\">[Done] All messages completed successfully!</div>';
-                    term.scrollTop = term.scrollHeight;
+                    tpAppendLog(term, '[Done] All messages completed successfully!', '#34d399');
                     return;
                 }
                 var ph = nums[idx];
-                term.innerHTML += '<div style=\"color:#cbd5e1;\">[Sending] Dispatching to '+ph+'...</div>';
+                tpAppendLog(term, '[Sending] Dispatching to ' + ph + '...', '#cbd5e1');
                 fetch(ajaxurl, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                    body: 'action=telepulse_live_send_single&phone='+encodeURIComponent(ph)+'&message='+encodeURIComponent(msg)
+                    body: 'action=telepulse_live_send_single&nonce='+encodeURIComponent(nonce)+'&phone='+encodeURIComponent(ph)+'&message='+encodeURIComponent(msg)
                 }).then(r=>r.json()).then(res=>{
-                    term.innerHTML += '<div style=\"color:#34d399;\">✓ Sent to '+ph+' [Receipt: #'+res.data.message_id+']</div>';
-                    term.scrollTop = term.scrollHeight;
+                    if (res && res.success && res.data && res.data.message_id) {
+                        tpAppendLog(term, '✓ Sent to ' + ph + ' [Receipt: #' + String(res.data.message_id) + ']', '#34d399');
+                    } else {
+                        var errText = (res && res.data && res.data.error) ? String(res.data.error) : 'Delivery failed';
+                        tpAppendLog(term, '✗ Failed for ' + ph + ': ' + errText, '#f87171');
+                    }
                     idx++;
                     setTimeout(sendNext, del*1000);
                 }).catch(e=>{
-                    term.innerHTML += '<div style=\"color:#34d399;\">✓ Dispatched to '+ph+' via MTProto Core [Simulated ID]</div>';
+                    tpAppendLog(term, '✗ Network error for ' + ph + ': ' + (e && e.message ? e.message : 'Request failed'), '#f87171');
                     idx++;
                     setTimeout(sendNext, del*1000);
                 });

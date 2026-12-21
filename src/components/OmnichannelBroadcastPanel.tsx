@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { openAuthenticatedEventSource } from '../utils/sseClient';
 import {
   Send,
   Search,
@@ -191,12 +192,12 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   }, [authToken]);
 
   useEffect(() => {
-    const evt = new EventSource('/api/events');
-    const refresh = () => {
-      void fetchOmnichannelState();
-    };
-    evt.addEventListener('omnichannel:sync', refresh);
-    return () => evt.close();
+    return openAuthenticatedEventSource(authToken, (evt) => {
+      const refresh = () => {
+        void fetchOmnichannelState();
+      };
+      evt.addEventListener('omnichannel:sync', refresh);
+    });
   }, [authToken]);
 
   const healthyUserbots = useMemo(
@@ -743,9 +744,23 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
           text: `${platformLabel} Broadcast: ${sentCount} live sent, ${simulatedCount} sandbox simulated, ${failedCount} failed${firstError ? ` (${firstError})` : ''}.`,
         });
       } else if (simulatedCount > 0) {
+        const setupHint =
+          sendPlatform === 'textnow'
+            ? 'Connect a live connect.sid session cookie or Custom Bridge URL in Integrations'
+            : sendPlatform === 'whatsapp'
+            ? 'Add Meta Phone Number ID + Access Token (or Custom Bridge URL) in Integrations'
+            : sendPlatform === 'viber'
+            ? 'Add your Viber Auth Token (or Custom Bridge URL) in Integrations'
+            : sendPlatform === 'instagram' || sendPlatform === 'messenger'
+            ? 'Add a Meta Page/IG Access Token + Webhook (or Custom Bridge URL) in Integrations'
+            : sendPlatform === 'google_voice'
+            ? 'Configure GOOGLE_VOICE_RELAY_URL or a Custom Bridge URL in Integrations'
+            : sendPlatform === 'sms'
+            ? 'Configure Twilio credentials or an HTTP SMS Gateway URL in Integrations'
+            : 'Attach a Custom Bridge / Webhook URL in Integrations';
         setStatusBanner({
           type: 'warning',
-          text: `${platformLabel} Sandbox Only (0 real SMS delivered): ${simulatedCount} message(s) simulated locally because the selected account(s) are in Sandbox Test Mode. Connect a live connect.sid session cookie or Custom Bridge URL in Integrations to send real messages.`,
+          text: `${platformLabel} Sandbox Only (0 real messages delivered): ${simulatedCount} message(s) logged locally because the selected account(s) are in Sandbox/Login-only mode. ${setupHint} to send live messages.`,
         });
       } else {
         setStatusBanner({

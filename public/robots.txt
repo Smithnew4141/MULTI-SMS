@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /optin-form.html
+Disallow: /api/
+Disallow: /uploads/

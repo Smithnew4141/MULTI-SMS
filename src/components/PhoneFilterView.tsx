@@ -37,7 +37,9 @@ import {
   RotateCcw,
   LayoutGrid,
   List,
+  BookOpen,
 } from 'lucide-react';
+import { GlobalPhoneDirectoryView } from './GlobalPhoneDirectoryView';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
@@ -243,7 +245,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
     operationalAccess !== 'assigned' || canUseIntegrationPlatform(currentUser, 'telegram');
 
   const [viewTab, setViewTab] = useState<
-    'platform_extractor' | 'google_maps' | 'phone_checker' | 'channel_scraper'
+    'platform_extractor' | 'google_maps' | 'phone_checker' | 'channel_scraper' | 'global_directory'
   >('platform_extractor');
 
   // Multi-Platform Contact Extractor State
@@ -2008,9 +2010,9 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
         </div>
       )}
 
-      {/* BAR 1: Single-Row Mode Switcher + MTProto Account */}
-      <div className="flex flex-nowrap items-center justify-between gap-2 p-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-sm overflow-x-auto">
-        <div className="flex flex-nowrap items-center gap-1 shrink-0">
+      {/* BAR 1: Mode Switcher + MTProto Account */}
+      <div className="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-sm">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => setViewTab('platform_extractor')}
@@ -2078,6 +2080,18 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={() => setViewTab('global_directory')}
+            className={`flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+              viewTab === 'global_directory'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>Global Phone Directory</span>
+          </button>
         </div>
 
         {canUseTelegram && (
@@ -4371,7 +4385,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </div>
           )}
         </>
-      ) : canUseTelegram ? (
+      ) : viewTab === 'channel_scraper' && canUseTelegram ? (
         /* Channel & Group Scraper View */
         <>
           {scrapeError && (
@@ -5212,6 +5226,14 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             </div>
           )}
         </>
+      ) : viewTab === 'global_directory' ? (
+        <GlobalPhoneDirectoryView
+          currentUser={currentUser}
+          authToken={authToken}
+          onAddContactsToCrm={onAddContactsToCrm}
+          onSendContactsToBroadcast={onSendContactsToBroadcast}
+          onStartChatAndNavigate={onStartChatAndNavigate}
+        />
       ) : null}
     </div>
   );

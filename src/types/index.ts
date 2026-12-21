@@ -356,7 +356,7 @@ export interface Campaign {
   name: string;
   messageText: string;
   mediaUrl?: string;
-  mediaType?: 'photo' | 'video' | 'document' | 'none';
+  mediaType?: 'photo' | 'video' | 'audio' | 'voice' | 'gif' | 'sticker' | 'document' | 'none';
   targetSegment: string; // 'all' | 'tag:xxx' | 'stage:xxx' | 'telegram_verified' | 'audience:xxx'
   recipientCount: number;
   sentCount: number;
@@ -416,11 +416,12 @@ export interface ChatMessage {
   };
   reactions?: Record<string, number>;
   attachment?: {
-    type: 'photo' | 'document' | 'voice';
+    type: 'photo' | 'video' | 'audio' | 'voice' | 'gif' | 'sticker' | 'document';
     name: string;
     size?: string;
     url?: string;
     durationSec?: number;
+    mimeType?: string;
   };
   isPinned?: boolean;
 }

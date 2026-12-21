@@ -40,6 +40,7 @@ import { getSavedDefaultCountryCode } from './services/telegramService';
 import { applySiteLanguage, stopSiteTranslator } from './services/siteTranslator';
 import { playLiveChatRingtone, playSystemNotificationRingtone } from './services/soundService';
 import { SupportedLanguage } from './translations';
+import { openAuthenticatedEventSource } from './utils/sseClient';
 import {
   canAccessBroadcast,
   canAccessContacts,
@@ -1548,14 +1549,9 @@ export default function App() {
       })
       .catch(() => {});
 
-    const evtSource = new EventSource(`/api/events?token=${encodeURIComponent(authToken)}`);
-    let sseOpenedOnce = false;
-    evtSource.onopen = () => {
-      if (sseOpenedOnce && authTokenRef.current) {
-        void fetchSharedCrmState(authTokenRef.current, currentUserRef.current?.role, false);
-      }
-      sseOpenedOnce = true;
-    };
+    const closeSse = openAuthenticatedEventSource(
+      authToken,
+      (evtSource) => {
 
     evtSource.addEventListener('userbot:updated', (e) => {
       try {
@@ -2000,11 +1996,31 @@ export default function App() {
           senderEmail?: string;
           senderName?: string;
           text: string;
+          attachment?: ChatMessage['attachment'];
+          mediaUrl?: string;
           isOptOut: boolean;
           timestamp: string;
         };
 
-        const safeText = String(payload.text ?? '').trim();
+        const safeText =
+          String(payload.text ?? '').trim() ||
+          (payload.attachment
+            ? payload.attachment.type === 'video'
+              ? `[Video: ${payload.attachment.name}]`
+              : payload.attachment.type === 'audio'
+              ? `[Audio: ${payload.attachment.name}]`
+              : payload.attachment.type === 'voice'
+              ? '[Voice message]'
+              : payload.attachment.type === 'gif'
+              ? '[GIF]'
+              : payload.attachment.type === 'sticker'
+              ? '[Sticker]'
+              : payload.attachment.type === 'photo'
+              ? `[Photo: ${payload.attachment.name}]`
+              : `[Attachment: ${payload.attachment.name}]`
+            : payload.mediaUrl
+            ? '[Media Attachment]'
+            : '');
         if (!safeText) return;
 
         const cleanSenderId = String(payload.senderId || '').trim();
@@ -2103,6 +2119,8 @@ export default function App() {
           platform: payload.platform || matched.platform,
           connectionId: payload.connectionId || matched.platformConnectionId,
           connectionLabel: payload.connectionLabel || matched.platformConnectionLabel,
+          ...(payload.attachment ? { attachment: payload.attachment } : {}),
+          ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
         };
         const alreadyHadMsg = (chatsRef.current[matched.id] || []).some((m) => m.id === msgId);
         setChats((prev) => {
@@ -2121,7 +2139,7 @@ export default function App() {
           };
         });
         if (firebaseUidRef.current && !alreadyHadMsg) {
-          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, msg);
+          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, msg, matched);
         }
 
         if (payload.isOptOut) {
@@ -2178,9 +2196,19 @@ export default function App() {
       } catch {}
     });
 
+      },
+      {
+        onOpen: () => {
+          if (authTokenRef.current) {
+            void fetchSharedCrmState(authTokenRef.current, currentUserRef.current?.role, false);
+          }
+        },
+      }
+    );
+
     return () => {
       mounted = false;
-      evtSource.close();
+      closeSse();
     };
   }, [isLoggedIn, authToken]);
 
@@ -3708,6 +3736,7 @@ export default function App() {
           platformConnectionId: effectiveConnectionId,
           defaultCountryCode: getSavedDefaultCountryCode() || undefined,
           text: text || (options?.attachment ? `[Attachment: ${options.attachment.name}]` : ''),
+          ...(options?.attachment ? { attachment: options.attachment } : {}),
           botToken: botConfig.botToken,
           moderatorId: currentUser.id,
           moderatorName: currentUser.name,
@@ -3725,7 +3754,8 @@ export default function App() {
           connectionId: replyData?.connectionId || effectiveConnectionId,
           connectionLabel: replyData?.connectionLabel || newMsg.connectionLabel,
           replyTo: newMsg.replyTo,
-          attachment: newMsg.attachment,
+          attachment: replyData?.message?.attachment || newMsg.attachment,
+          mediaUrl: replyData?.message?.mediaUrl || newMsg.mediaUrl,
           originalText: newMsg.originalText,
           translatedLang: newMsg.translatedLang,
           deliveryFailed: false,
@@ -3736,7 +3766,7 @@ export default function App() {
           [contactId]: (prev[contactId] || []).map((m) => (m.id === newMsg.id ? confirmedMsg : m)),
         }));
         if (firebaseUidRef.current) {
-          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg);
+          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg, contact);
         }
         if (isSimulated) {
           pushLiveNotification({
@@ -3838,6 +3868,7 @@ export default function App() {
           text:
             failedMsg.text ||
             (failedMsg.attachment ? `[Attachment: ${failedMsg.attachment.name}]` : ''),
+          ...(failedMsg.attachment ? { attachment: failedMsg.attachment } : {}),
           botToken: botConfig.botToken,
           moderatorId: currentUser.id,
           moderatorName: currentUser.name,
@@ -3851,6 +3882,8 @@ export default function App() {
           ...(replyData?.message || {}),
           id: failedMsg.id,
           status: isSimulated ? ('sent' as const) : ('delivered' as const),
+          attachment: replyData?.message?.attachment || failedMsg.attachment,
+          mediaUrl: replyData?.message?.mediaUrl || failedMsg.mediaUrl,
           deliveryFailed: false,
           deliveryError: undefined,
         };
@@ -3859,7 +3892,7 @@ export default function App() {
           [contactId]: (prev[contactId] || []).map((m) => (m.id === failedMsg.id ? confirmedMsg : m)),
         }));
         if (firebaseUidRef.current) {
-          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg);
+          void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg, contact);
         }
         return { ok: true, warning: replyData?.warning };
       }

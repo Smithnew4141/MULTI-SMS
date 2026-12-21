@@ -54,6 +54,10 @@ import {
   AlertCircle,
   Maximize2,
   Minimize2,
+  Film,
+  Music,
+  Sparkles,
+  Sticker,
 } from 'lucide-react';
 import {
   canAccessChatHistory,
@@ -722,9 +726,16 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+  const gifInputRef = useRef<HTMLInputElement>(null);
+  const stickerInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
   const userbotTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const customerTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
 
   const isContactArchived = (c: Contact) =>
     onToggleArchiveThread ? Boolean(c.isArchived) : localArchivedMap[c.id] ?? Boolean(c.isArchived);
@@ -871,12 +882,42 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     });
   };
 
+  const inferMediaKindFromUrl = (
+    rawUrl?: string,
+    mimeType?: string
+  ): 'photo' | 'video' | 'audio' | 'gif' | 'document' => {
+    const m = String(mimeType || '').toLowerCase();
+    const u = String(rawUrl || '').toLowerCase();
+    if (m === 'image/gif' || /^data:image\/gif\b/.test(u) || /\.gif(\?|#|$)/.test(u)) return 'gif';
+    if (m.startsWith('image/') || /^data:image\//.test(u) || /\.(jpe?g|png|webp|avif|bmp|heic|heif)(\?|#|$)/.test(u)) return 'photo';
+    if (m.startsWith('video/') || /^data:video\//.test(u) || /\.(mp4|webm|mov|m4v|3gp|ogv)(\?|#|$)/.test(u)) return 'video';
+    if (m.startsWith('audio/') || /^data:audio\//.test(u) || /\.(mp3|ogg|oga|opus|wav|m4a|aac|flac|weba)(\?|#|$)/.test(u)) return 'audio';
+    return 'document';
+  };
+
+  const isVideoMedia = (url?: string, mimeType?: string): boolean => {
+    const m = String(mimeType || '').toLowerCase();
+    const u = String(url || '').toLowerCase();
+    return m.startsWith('video/') || /^data:video\//.test(u) || /\.(mp4|webm|mov|m4v|3gp|ogv)(\?|#|$)/.test(u);
+  };
+
   const threadPhotos = currentMessages
-    .filter((m) => (m.attachment?.type === 'photo' && (m.attachment.url || m.mediaUrl)) || Boolean(m.mediaUrl))
+    .filter((m) => {
+      const url = m.attachment?.url || m.mediaUrl;
+      if (!url) return false;
+      if (m.attachment) {
+        return (
+          (m.attachment.type === 'photo' || m.attachment.type === 'gif' || m.attachment.type === 'sticker') &&
+          !isVideoMedia(url, m.attachment.mimeType)
+        );
+      }
+      const kind = inferMediaKindFromUrl(m.mediaUrl);
+      return kind === 'photo' || kind === 'gif';
+    })
     .map((m) => ({
       messageId: m.id,
       url: m.attachment?.url || m.mediaUrl || '',
-      name: m.attachment?.name || 'Telegram Photo',
+      name: m.attachment?.name || 'Media Image',
       size: m.attachment?.size,
       senderName: m.sender === 'agent' ? m.senderName : activeContact?.name || m.senderName,
       timestamp: m.timestamp,
@@ -1052,6 +1093,12 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     return () => {
       if (userbotTypingTimerRef.current) clearTimeout(userbotTypingTimerRef.current);
       if (customerTypingTimerRef.current) clearTimeout(customerTypingTimerRef.current);
+      try {
+        mediaRecorderRef.current?.stop();
+      } catch {}
+      try {
+        mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      } catch {}
     };
   }, []);
 
@@ -1101,32 +1148,164 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     });
   };
 
-  const handleFileChosen = (e: React.ChangeEvent<HTMLInputElement>, type: 'photo' | 'document') => {
+  const stopVoiceTracks = () => {
+    try {
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+    } catch {}
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+  };
+
+  const startVoiceRecording = async () => {
+    if (!activeContact || isOptedOut) return;
+    setVoiceSeconds(0);
+    voiceChunksRef.current = [];
+    setSendFeedbackBanner(null);
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setSendFeedbackBanner({
+        type: 'warning',
+        text: 'Microphone recording is not supported in this browser. You can attach an audio file instead.',
+      });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const mimeType = MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : MediaRecorder.isTypeSupported('audio/ogg;codecs=opus')
+        ? 'audio/ogg;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      setIsRecordingVoice(true);
+    } catch {
+      stopVoiceTracks();
+      setSendFeedbackBanner({
+        type: 'warning',
+        text: 'Microphone permission denied. Please allow microphone access to record voice notes.',
+      });
+    }
+  };
+
+  const cancelVoiceRecording = () => {
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      }
+    } catch {}
+    voiceChunksRef.current = [];
+    stopVoiceTracks();
+    setIsRecordingVoice(false);
+    setVoiceSeconds(0);
+  };
+
+  const handleFileChosen = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    type: 'photo' | 'video' | 'audio' | 'gif' | 'sticker' | 'document'
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const maxBytes = 8 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      setSendFeedbackBanner({
+        type: 'error',
+        text: 'File is too large. Maximum allowed attachment size is 8 MB.',
+      });
+      setAttachMenuOpen(false);
+      e.target.value = '';
+      return;
+    }
+    if (/\.(html?|svg|xhtml|xml|js|mjs|cjs|ts|php|phtml|exe|bat|cmd|sh|ps1|scr|jar)$/i.test(file.name)) {
+      setSendFeedbackBanner({
+        type: 'error',
+        text: 'Unsafe file type blocked for security.',
+      });
+      setAttachMenuOpen(false);
+      e.target.value = '';
+      return;
+    }
     const sizeStr =
       file.size > 1024 * 1024
         ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
         : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+    const mime = String(file.type || '').toLowerCase();
 
     if (type === 'photo') {
-      const reader = new FileReader();
-      reader.onload = () => {
-        setPendingAttachment({
-          type: 'photo',
-          name: file.name,
-          size: sizeStr,
-          url: typeof reader.result === 'string' ? reader.result : undefined,
+      const allowedImageTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/heic', 'image/heif'];
+      if (mime && !allowedImageTypes.includes(mime)) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'Only JPG, PNG, WebP, GIF, AVIF, and HEIC images are allowed (SVG/HTML blocked).',
         });
-      };
-      reader.readAsDataURL(file);
-    } else {
+        setAttachMenuOpen(false);
+        e.target.value = '';
+        return;
+      }
+    } else if (type === 'video') {
+      const allowedVideoTypes = ['video/mp4', 'video/webm', 'video/quicktime', 'video/3gpp', 'video/x-m4v', 'video/ogg'];
+      if (mime && !allowedVideoTypes.includes(mime)) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'Allowed video formats: MP4, WebM, MOV, 3GP, M4V, OGV (max 8 MB).',
+        });
+        setAttachMenuOpen(false);
+        e.target.value = '';
+        return;
+      }
+    } else if (type === 'audio') {
+      const allowedAudioTypes = ['audio/mpeg', 'audio/mp3', 'audio/ogg', 'audio/opus', 'audio/wav', 'audio/x-wav', 'audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/flac', 'audio/webm'];
+      if (mime && !allowedAudioTypes.includes(mime)) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'Allowed audio formats: MP3, OGG, WAV, M4A, AAC, FLAC, WebM (max 8 MB).',
+        });
+        setAttachMenuOpen(false);
+        e.target.value = '';
+        return;
+      }
+    } else if (type === 'gif') {
+      const allowedGifTypes = ['image/gif', 'video/mp4', 'video/webm'];
+      if (mime && !allowedGifTypes.includes(mime)) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'GIF animations must be .gif, .mp4, or .webm (max 8 MB).',
+        });
+        setAttachMenuOpen(false);
+        e.target.value = '';
+        return;
+      }
+    } else if (type === 'sticker') {
+      const allowedStickerTypes = ['image/webp', 'image/png', 'image/gif', 'video/webm'];
+      if (mime && !allowedStickerTypes.includes(mime)) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'Stickers must be WebP, PNG, GIF, or WebM (max 8 MB).',
+        });
+        setAttachMenuOpen(false);
+        e.target.value = '';
+        return;
+      }
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
       setPendingAttachment({
-        type: 'document',
+        type,
         name: file.name,
         size: sizeStr,
+        url: typeof reader.result === 'string' ? reader.result : undefined,
+        ...(mime ? { mimeType: mime } : {}),
       });
-    }
+    };
+    reader.readAsDataURL(file);
     setAttachMenuOpen(false);
     e.target.value = '';
   };
@@ -1134,17 +1313,65 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   const handleSendVoiceNote = () => {
     if (!activeContact || isOptedOut) return;
     const duration = Math.max(1, voiceSeconds);
-    setIsRecordingVoice(false);
-    setVoiceSeconds(0);
-    onSendMessage(activeContact.id, '', {
-      replyTo: replyingTo || undefined,
-      attachment: {
-        type: 'voice',
-        name: `Voice message (${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')})`,
-        durationSec: duration,
-      },
-    });
-    setReplyingTo(null);
+    const targetContactId = activeContact.id;
+    const replySnapshot = replyingTo || undefined;
+    const recorder = mediaRecorderRef.current;
+
+    const finalizeSend = (audioUrl?: string, mimeLabel = 'webm') => {
+      stopVoiceTracks();
+      setIsRecordingVoice(false);
+      setVoiceSeconds(0);
+      setReplyingTo(null);
+      if (!audioUrl) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: 'Voice recording was empty. Please try holding the mic a little longer.',
+        });
+        return;
+      }
+      void onSendMessage(targetContactId, '', {
+        replyTo: replySnapshot,
+        attachment: {
+          type: 'voice',
+          name: `voice-${Date.now()}.${mimeLabel}`,
+          durationSec: duration,
+          url: audioUrl,
+        },
+      });
+    };
+
+    if (!recorder || recorder.state === 'inactive') {
+      finalizeSend(undefined);
+      return;
+    }
+
+    recorder.onstop = () => {
+      const mime = recorder.mimeType || 'audio/webm';
+      const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
+      const blob = new Blob(voiceChunksRef.current, { type: mime });
+      voiceChunksRef.current = [];
+      if (blob.size === 0) {
+        finalizeSend(undefined, ext);
+        return;
+      }
+      if (blob.size > 8 * 1024 * 1024) {
+        stopVoiceTracks();
+        setIsRecordingVoice(false);
+        setVoiceSeconds(0);
+        setSendFeedbackBanner({ type: 'error', text: 'Voice note exceeds 8 MB limit.' });
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        finalizeSend(typeof reader.result === 'string' ? reader.result : undefined, ext);
+      };
+      reader.readAsDataURL(blob);
+    };
+    try {
+      recorder.stop();
+    } catch {
+      finalizeSend(undefined);
+    }
   };
 
   const handleTranslateMessage = async (
@@ -1278,7 +1505,16 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
       }
     }
 
+    // Optimistically clear composer immediately for zero perceived send latency
     setSendFeedbackBanner(null);
+    setChatInputText('');
+    setReplyingTo(null);
+    setPendingAttachment(null);
+    setTranslatedReplyPreview(null);
+    setEmojiOpen(false);
+    setSlashMenuOpen(false);
+    setSendLangPickerOpen(false);
+
     const sendResult = await Promise.resolve(
       onSendMessage(targetContactId, finalTextToSend, {
         replyTo: replySnapshot,
@@ -1292,6 +1528,12 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         type: 'error',
         text: sendResult.error || 'Message could not be delivered.',
       });
+      if (!chatInputText && typedText) {
+        setChatInputText(typedText);
+      }
+      if (attachmentSnapshot) {
+        setPendingAttachment(attachmentSnapshot);
+      }
     } else if (sendResult && (sendResult.simulated || sendResult.warning)) {
       setSendFeedbackBanner({
         type: 'warning',
@@ -1302,13 +1544,6 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
             : 'Saved locally only — attach a live API token or Bridge Webhook URL in Integrations for external delivery.'),
       });
     }
-    setChatInputText('');
-    setReplyingTo(null);
-    setPendingAttachment(null);
-    setTranslatedReplyPreview(null);
-    setEmojiOpen(false);
-    setSlashMenuOpen(false);
-    setSendLangPickerOpen(false);
 
     if (autoReplyEnabled) {
       setTimeout(() => {
@@ -1479,13 +1714,41 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
 
   return (
     <div className="h-full flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* Hidden native file inputs for real Telegram photo & document upload */}
+      {/* Hidden native file inputs for omnichannel media uploads */}
       <input
         ref={photoInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp,image/gif,image/avif,image/heic,image/heif"
         className="hidden"
         onChange={(e) => handleFileChosen(e, 'photo')}
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/mp4,video/webm,video/quicktime,video/3gpp,video/x-m4v,video/ogg"
+        className="hidden"
+        onChange={(e) => handleFileChosen(e, 'video')}
+      />
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/*"
+        className="hidden"
+        onChange={(e) => handleFileChosen(e, 'audio')}
+      />
+      <input
+        ref={gifInputRef}
+        type="file"
+        accept="image/gif,video/mp4,video/webm"
+        className="hidden"
+        onChange={(e) => handleFileChosen(e, 'gif')}
+      />
+      <input
+        ref={stickerInputRef}
+        type="file"
+        accept="image/webp,image/png,image/gif,video/webm"
+        className="hidden"
+        onChange={(e) => handleFileChosen(e, 'sticker')}
       />
       <input
         ref={docInputRef}
@@ -3296,134 +3559,338 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                               </div>
                             )}
 
-                            {/* Attachment Preview (Photo / Document / Voice Note) */}
-                            {msg.attachment && (
-                              <div className="mb-1.5">
-                                {msg.attachment.type === 'photo' && (
-                                  <div className="rounded-xl overflow-hidden bg-black/5 dark:bg-black/20">
-                                    {msg.attachment.url || msg.mediaUrl ? (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          openImagePreview({
-                                            url: msg.attachment!.url || msg.mediaUrl || '',
-                                            name: msg.attachment!.name,
-                                            size: msg.attachment!.size,
-                                            senderName: isAgent ? msg.senderName : activeContact.name,
-                                            timestamp: msg.timestamp,
-                                            caption: msg.text,
-                                            messageId: msg.id,
-                                          })
-                                        }
-                                        aria-label={`View ${msg.attachment.name} in full size`}
-                                        title="Click to view full image"
-                                        className="group relative block w-full overflow-hidden rounded-xl cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3390EC]"
-                                      >
-                                        <img
-                                          src={msg.attachment.url || msg.mediaUrl}
-                                          alt={msg.attachment.name}
-                                          referrerPolicy="no-referrer"
-                                          className="max-h-60 w-full object-cover rounded-xl transition-transform duration-200 group-hover:scale-[1.02]"
-                                        />
-                                        <span className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
-                                          <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center shadow-md">
-                                            <ZoomIn className="w-4 h-4" />
+                            {/* Attachment Preview (Photo / Video / Audio / Voice / GIF / Sticker / Document) */}
+                            {msg.attachment && (() => {
+                              const attUrl = msg.attachment.url || msg.mediaUrl;
+                              const attVideo = isVideoMedia(attUrl, msg.attachment.mimeType);
+                              return (
+                                <div className="mb-1.5">
+                                  {msg.attachment.type === 'photo' && (
+                                    <div className="rounded-xl overflow-hidden bg-black/5 dark:bg-black/20">
+                                      {attUrl ? (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openImagePreview({
+                                              url: attUrl,
+                                              name: msg.attachment!.name,
+                                              size: msg.attachment!.size,
+                                              senderName: isAgent ? msg.senderName : activeContact.name,
+                                              timestamp: msg.timestamp,
+                                              caption: msg.text,
+                                              messageId: msg.id,
+                                            })
+                                          }
+                                          aria-label={`View ${msg.attachment.name} in full size`}
+                                          title="Click to view full image"
+                                          className="group relative block w-full overflow-hidden rounded-xl cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3390EC]"
+                                        >
+                                          <img
+                                            src={attUrl}
+                                            alt={msg.attachment.name}
+                                            referrerPolicy="no-referrer"
+                                            className="max-h-60 w-full object-cover rounded-xl transition-transform duration-200 group-hover:scale-[1.02]"
+                                          />
+                                          <span className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
+                                            <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center shadow-md">
+                                              <ZoomIn className="w-4 h-4" />
+                                            </span>
                                           </span>
-                                        </span>
-                                      </button>
-                                    ) : (
-                                      <div className="p-4 flex items-center gap-2 text-xs">
-                                        <ImageIcon className="w-4 h-4 text-[#3390EC]" />
-                                        <span>{msg.attachment.name}</span>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {msg.attachment.type === 'document' && (
-                                  <div className="flex items-center gap-2.5 p-2 rounded-xl bg-black/5 dark:bg-white/10">
-                                    <div className="w-9 h-9 rounded-lg bg-[#3390EC] text-white flex items-center justify-center flex-shrink-0">
-                                      <FileText className="w-4 h-4" />
-                                    </div>
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-semibold truncate">{msg.attachment.name}</div>
-                                      <div className="text-[10px] opacity-70">{msg.attachment.size || 'Document'}</div>
-                                    </div>
-                                  </div>
-                                )}
-
-                                {msg.attachment.type === 'voice' && (
-                                  <div className="flex items-center gap-2.5 py-1 min-w-[200px]">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPlayingVoiceId((cur) => (cur === msg.id ? null : msg.id))
-                                      }
-                                      className="w-8 h-8 rounded-full bg-[#3390EC] text-white flex items-center justify-center flex-shrink-0"
-                                    >
-                                      {playingVoiceId === msg.id ? (
-                                        <Pause className="w-3.5 h-3.5" />
+                                        </button>
                                       ) : (
-                                        <Play className="w-3.5 h-3.5 ml-0.5" />
+                                        <div className="p-4 flex items-center gap-2 text-xs">
+                                          <ImageIcon className="w-4 h-4 text-[#3390EC]" />
+                                          <span>{msg.attachment.name}</span>
+                                        </div>
                                       )}
-                                    </button>
-                                    <div className="flex-1">
-                                      <div className="flex items-end gap-0.5 h-4">
-                                        {[35, 70, 50, 90, 60, 80, 40, 85, 55, 75, 45, 65, 95, 50, 70, 40].map(
-                                          (h, idx) => (
-                                            <span
-                                              key={idx}
-                                              className={`w-1 rounded-full ${
-                                                playingVoiceId === msg.id
-                                                  ? 'bg-[#3390EC]'
-                                                  : 'bg-neutral-400/70 dark:bg-white/40'
-                                              }`}
-                                              style={{ height: `${Math.round((h / 100) * 16)}px` }}
+                                    </div>
+                                  )}
+
+                                  {msg.attachment.type === 'gif' && (
+                                    <div className="relative rounded-xl overflow-hidden bg-black/5 dark:bg-black/20 inline-block max-w-full">
+                                      {attUrl ? (
+                                        attVideo ? (
+                                          <video
+                                            src={attUrl}
+                                            autoPlay
+                                            loop
+                                            muted
+                                            playsInline
+                                            controls
+                                            className="max-h-60 rounded-xl bg-black"
+                                          />
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openImagePreview({
+                                                url: attUrl,
+                                                name: msg.attachment!.name,
+                                                size: msg.attachment!.size,
+                                                senderName: isAgent ? msg.senderName : activeContact.name,
+                                                timestamp: msg.timestamp,
+                                                caption: msg.text,
+                                                messageId: msg.id,
+                                              })
+                                            }
+                                            className="block overflow-hidden rounded-xl cursor-zoom-in"
+                                          >
+                                            <img
+                                              src={attUrl}
+                                              alt={msg.attachment.name}
+                                              referrerPolicy="no-referrer"
+                                              className="max-h-60 w-auto object-contain rounded-xl"
                                             />
-                                          )
+                                          </button>
+                                        )
+                                      ) : (
+                                        <div className="p-3 flex items-center gap-2 text-xs">
+                                          <Sparkles className="w-4 h-4 text-fuchsia-500" />
+                                          <span>{msg.attachment.name}</span>
+                                        </div>
+                                      )}
+                                      <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9px] font-bold tracking-wider">
+                                        GIF
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {msg.attachment.type === 'sticker' && (
+                                    <div className="inline-block">
+                                      {attUrl ? (
+                                        attVideo ? (
+                                          <video
+                                            src={attUrl}
+                                            autoPlay
+                                            loop
+                                            muted
+                                            playsInline
+                                            className="w-32 h-32 object-contain"
+                                          />
+                                        ) : (
+                                          <img
+                                            src={attUrl}
+                                            alt={msg.attachment.name}
+                                            referrerPolicy="no-referrer"
+                                            className="w-32 h-32 object-contain select-none"
+                                          />
+                                        )
+                                      ) : (
+                                        <div className="p-2 flex items-center gap-1.5 text-xs opacity-80">
+                                          <Sticker className="w-4 h-4 text-amber-500" />
+                                          <span>{msg.attachment.name || 'Sticker'}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {msg.attachment.type === 'video' && (
+                                    <div className="rounded-xl overflow-hidden bg-black/5 dark:bg-black/25 space-y-1">
+                                      {attUrl ? (
+                                        <>
+                                          <video
+                                            controls
+                                            preload="metadata"
+                                            src={attUrl}
+                                            className="max-h-64 w-full rounded-xl bg-black"
+                                          />
+                                          <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[10px] opacity-80">
+                                            <span className="truncate flex items-center gap-1">
+                                              <Film className="w-3 h-3 text-[#3390EC] shrink-0" />
+                                              <span className="truncate">{msg.attachment.name}</span>
+                                              {msg.attachment.size ? ` · ${msg.attachment.size}` : ''}
+                                            </span>
+                                            <a
+                                              href={attUrl}
+                                              download={msg.attachment.name}
+                                              className="text-[#3390EC] font-semibold hover:underline shrink-0"
+                                            >
+                                              Download
+                                            </a>
+                                          </div>
+                                        </>
+                                      ) : (
+                                        <div className="p-3 flex items-center gap-2 text-xs">
+                                          <Film className="w-4 h-4 text-[#3390EC]" />
+                                          <span>{msg.attachment.name}</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {msg.attachment.type === 'audio' && (
+                                    <div className="p-2 rounded-xl bg-black/5 dark:bg-white/10 min-w-[230px] space-y-1.5">
+                                      <div className="flex items-center gap-2">
+                                        <div className="w-8 h-8 rounded-lg bg-indigo-500 text-white flex items-center justify-center flex-shrink-0">
+                                          <Music className="w-4 h-4" />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <div className="text-xs font-semibold truncate">{msg.attachment.name}</div>
+                                          <div className="text-[10px] opacity-75 tabular-nums">
+                                            Audio
+                                            {msg.attachment.durationSec
+                                              ? ` · ${Math.floor(msg.attachment.durationSec / 60)}:${String(msg.attachment.durationSec % 60).padStart(2, '0')}`
+                                              : ''}
+                                            {msg.attachment.size ? ` · ${msg.attachment.size}` : ''}
+                                          </div>
+                                        </div>
+                                        {attUrl && (
+                                          <a
+                                            href={attUrl}
+                                            download={msg.attachment.name}
+                                            className="px-2 py-1 rounded-md bg-indigo-500 hover:bg-indigo-600 text-white text-[10px] font-semibold flex-shrink-0"
+                                          >
+                                            Save
+                                          </a>
                                         )}
                                       </div>
-                                      <div className="text-[10px] opacity-75 mt-0.5 tabular-nums">
-                                        0:{String(msg.attachment.durationSec || 4).padStart(2, '0')} · Voice Note
-                                      </div>
+                                      {attUrl && (
+                                        <audio controls preload="metadata" src={attUrl} className="h-8 w-full max-w-[270px]" />
+                                      )}
                                     </div>
-                                  </div>
-                                )}
-                              </div>
-                            )}
+                                  )}
 
-                            {!msg.attachment && msg.mediaUrl && (
-                              <div className="mb-1.5 rounded-xl overflow-hidden bg-black/5 dark:bg-black/20">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openImagePreview({
-                                      url: msg.mediaUrl!,
-                                      name: 'Telegram Photo',
-                                      senderName: isAgent ? msg.senderName : activeContact.name,
-                                      timestamp: msg.timestamp,
-                                      caption: msg.text,
-                                      messageId: msg.id,
-                                    })
-                                  }
-                                  aria-label="View image in full size"
-                                  title="Click to view full image"
-                                  className="group relative block w-full overflow-hidden rounded-xl cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3390EC]"
-                                >
-                                  <img
-                                    src={msg.mediaUrl}
-                                    alt="Telegram attachment"
-                                    referrerPolicy="no-referrer"
-                                    className="max-h-60 w-full object-cover rounded-xl transition-transform duration-200 group-hover:scale-[1.02]"
-                                  />
-                                  <span className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
-                                    <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center shadow-md">
-                                      <ZoomIn className="w-4 h-4" />
+                                  {msg.attachment.type === 'document' && (
+                                    <div className="flex items-center gap-2.5 p-2 rounded-xl bg-black/5 dark:bg-white/10">
+                                      <div className="w-9 h-9 rounded-lg bg-[#3390EC] text-white flex items-center justify-center flex-shrink-0">
+                                        <FileText className="w-4 h-4" />
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-semibold truncate">{msg.attachment.name}</div>
+                                        <div className="text-[10px] opacity-70">{msg.attachment.size || 'Document'}</div>
+                                      </div>
+                                      {attUrl && (
+                                        <a
+                                          href={attUrl}
+                                          download={msg.attachment.name}
+                                          className="px-2 py-1 rounded-md bg-[#3390EC] hover:bg-sky-500 text-white text-[10px] font-semibold flex-shrink-0"
+                                        >
+                                          Download
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {msg.attachment.type === 'voice' && (
+                                    attUrl ? (
+                                      <div className="py-1 min-w-[220px] space-y-1">
+                                        <audio
+                                          controls
+                                          preload="metadata"
+                                          src={attUrl}
+                                          className="h-8 w-full max-w-[260px]"
+                                        />
+                                        <div className="text-[10px] opacity-75 tabular-nums">
+                                          {Math.floor((msg.attachment.durationSec || 1) / 60)}:
+                                          {String((msg.attachment.durationSec || 1) % 60).padStart(2, '0')} · Voice Note
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-2.5 py-1 min-w-[200px]">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setPlayingVoiceId((cur) => (cur === msg.id ? null : msg.id))
+                                          }
+                                          className="w-8 h-8 rounded-full bg-[#3390EC] text-white flex items-center justify-center flex-shrink-0"
+                                        >
+                                          {playingVoiceId === msg.id ? (
+                                            <Pause className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <Play className="w-3.5 h-3.5 ml-0.5" />
+                                          )}
+                                        </button>
+                                        <div className="flex-1">
+                                          <div className="flex items-end gap-0.5 h-4">
+                                            {[35, 70, 50, 90, 60, 80, 40, 85, 55, 75, 45, 65, 95, 50, 70, 40].map(
+                                              (h, idx) => (
+                                                <span
+                                                  key={idx}
+                                                  className={`w-1 rounded-full ${
+                                                    playingVoiceId === msg.id
+                                                      ? 'bg-[#3390EC]'
+                                                      : 'bg-neutral-400/70 dark:bg-white/40'
+                                                  }`}
+                                                  style={{ height: `${Math.round((h / 100) * 16)}px` }}
+                                                />
+                                              )
+                                            )}
+                                          </div>
+                                          <div className="text-[10px] opacity-75 mt-0.5 tabular-nums">
+                                            0:{String(msg.attachment.durationSec || 4).padStart(2, '0')} · Voice Note
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                            {!msg.attachment && msg.mediaUrl && (() => {
+                              const fallbackKind = inferMediaKindFromUrl(msg.mediaUrl);
+                              if (fallbackKind === 'video') {
+                                return (
+                                  <div className="mb-1.5 rounded-xl overflow-hidden bg-black/5 dark:bg-black/25">
+                                    <video controls preload="metadata" src={msg.mediaUrl} className="max-h-64 w-full rounded-xl bg-black" />
+                                  </div>
+                                );
+                              }
+                              if (fallbackKind === 'audio') {
+                                return (
+                                  <div className="mb-1.5 p-2 rounded-xl bg-black/5 dark:bg-white/10 min-w-[220px]">
+                                    <audio controls preload="metadata" src={msg.mediaUrl} className="h-8 w-full max-w-[260px]" />
+                                  </div>
+                                );
+                              }
+                              if (fallbackKind === 'document') {
+                                return (
+                                  <div className="mb-1.5 flex items-center gap-2.5 p-2 rounded-xl bg-black/5 dark:bg-white/10">
+                                    <FileText className="w-4 h-4 text-[#3390EC] shrink-0" />
+                                    <a
+                                      href={msg.mediaUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-xs font-semibold text-[#3390EC] hover:underline truncate"
+                                    >
+                                      Open / Download Attachment
+                                    </a>
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div className="mb-1.5 rounded-xl overflow-hidden bg-black/5 dark:bg-black/20">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openImagePreview({
+                                        url: msg.mediaUrl!,
+                                        name: fallbackKind === 'gif' ? 'GIF Animation' : 'Media Image',
+                                        senderName: isAgent ? msg.senderName : activeContact.name,
+                                        timestamp: msg.timestamp,
+                                        caption: msg.text,
+                                        messageId: msg.id,
+                                      })
+                                    }
+                                    aria-label="View image in full size"
+                                    title="Click to view full image"
+                                    className="group relative block w-full overflow-hidden rounded-xl cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3390EC]"
+                                  >
+                                    <img
+                                      src={msg.mediaUrl}
+                                      alt="Chat attachment"
+                                      referrerPolicy="no-referrer"
+                                      className="max-h-60 w-full object-cover rounded-xl transition-transform duration-200 group-hover:scale-[1.02]"
+                                    />
+                                    <span className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
+                                      <span className="opacity-0 group-hover:opacity-100 transition-opacity w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center shadow-md">
+                                        <ZoomIn className="w-4 h-4" />
+                                      </span>
                                     </span>
-                                  </span>
-                                </button>
-                              </div>
-                            )}
+                                  </button>
+                                </div>
+                              );
+                            })()}
 
                             {/* Message Text + Inline Telegram Timestamp & Read Receipts */}
                             {(() => {
@@ -3816,7 +4283,11 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   {pendingAttachment && (
                     <div className="px-4 py-2 border-b border-neutral-100 dark:border-[#0E1621] flex items-center justify-between gap-3 bg-sky-50/60 dark:bg-[#1E2C3A]">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {pendingAttachment.type === 'photo' && pendingAttachment.url ? (
+                        {(pendingAttachment.type === 'photo' ||
+                          pendingAttachment.type === 'gif' ||
+                          pendingAttachment.type === 'sticker') &&
+                        pendingAttachment.url &&
+                        !isVideoMedia(pendingAttachment.url, pendingAttachment.mimeType) ? (
                           <button
                             type="button"
                             onClick={() =>
@@ -3828,19 +4299,28 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                 caption: chatInputText || undefined,
                               })
                             }
-                            title="Preview image"
+                            title="Preview media"
                             className="relative group rounded-lg overflow-hidden cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3390EC]"
                           >
                             <img
                               src={pendingAttachment.url}
                               alt={pendingAttachment.name}
                               referrerPolicy="no-referrer"
-                              className="w-10 h-10 rounded-lg object-cover"
+                              className={`w-10 h-10 rounded-lg ${pendingAttachment.type === 'sticker' ? 'object-contain bg-transparent' : 'object-cover'}`}
                             />
                             <span className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
                               <ZoomIn className="w-3.5 h-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
                             </span>
                           </button>
+                        ) : pendingAttachment.type === 'video' ||
+                          isVideoMedia(pendingAttachment.url, pendingAttachment.mimeType) ? (
+                          <div className="w-10 h-10 rounded-lg bg-purple-600 text-white flex items-center justify-center">
+                            <Film className="w-4 h-4" />
+                          </div>
+                        ) : pendingAttachment.type === 'audio' || pendingAttachment.type === 'voice' ? (
+                          <div className="w-10 h-10 rounded-lg bg-indigo-500 text-white flex items-center justify-center">
+                            <Music className="w-4 h-4" />
+                          </div>
                         ) : (
                           <div className="w-9 h-9 rounded-lg bg-[#3390EC] text-white flex items-center justify-center">
                             <FileText className="w-4 h-4" />
@@ -3850,7 +4330,10 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                           <div className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
                             {pendingAttachment.name}
                           </div>
-                          <div className="text-[10px] text-neutral-500">{pendingAttachment.size}</div>
+                          <div className="text-[10px] text-neutral-500 uppercase">
+                            {pendingAttachment.type}
+                            {pendingAttachment.size ? ` · ${pendingAttachment.size}` : ''}
+                          </div>
                         </div>
                       </div>
                       <button
@@ -4120,7 +4603,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     </div>
                   )}
 
-                  {/* Telegram Attachment Popover */}
+                  {/* Telegram / Omnichannel Attachment Popover */}
                   {attachMenuOpen && (
                     <div className="absolute bottom-16 right-12 w-56 bg-white dark:bg-[#17212B] border border-neutral-200 dark:border-[#0E1621] rounded-xl shadow-xl py-1.5 z-30 text-xs">
                       <button
@@ -4129,7 +4612,39 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                         className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
                       >
                         <ImageIcon className="w-4 h-4 text-sky-500" />
-                        <span>Photo or Image</span>
+                        <span>Photo / Picture</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => videoInputRef.current?.click()}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
+                      >
+                        <Film className="w-4 h-4 text-purple-500" />
+                        <span>Video Clip (MP4 / WebM)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => audioInputRef.current?.click()}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
+                      >
+                        <Music className="w-4 h-4 text-indigo-500" />
+                        <span>Audio File (MP3 / OGG)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => gifInputRef.current?.click()}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
+                      >
+                        <Sparkles className="w-4 h-4 text-fuchsia-500" />
+                        <span>GIF Animation</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stickerInputRef.current?.click()}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-800 dark:text-neutral-100"
+                      >
+                        <Sticker className="w-4 h-4 text-pink-500" />
+                        <span>Sticker (WebP / PNG)</span>
                       </button>
                       <button
                         type="button"
@@ -4187,10 +4702,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     <div className="px-4 py-3 flex items-center justify-between gap-3">
                       <button
                         type="button"
-                        onClick={() => {
-                          setIsRecordingVoice(false);
-                          setVoiceSeconds(0);
-                        }}
+                        onClick={cancelVoiceRecording}
                         className="p-2 rounded-full text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30"
                         title="Discard recording"
                       >
@@ -4315,10 +4827,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                         <button
                           type="button"
                           disabled={isOptedOut}
-                          onClick={() => {
-                            setVoiceSeconds(0);
-                            setIsRecordingVoice(true);
-                          }}
+                          onClick={() => void startVoiceRecording()}
                           className="w-9 h-9 rounded-full text-neutral-500 hover:text-[#3390EC] hover:bg-neutral-100 dark:hover:bg-[#242F3D] flex items-center justify-center flex-shrink-0 disabled:opacity-40"
                           title="Record Voice Note"
                         >

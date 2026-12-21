@@ -13,6 +13,7 @@ import {
   Radio,
 } from 'lucide-react';
 import { GlobalProxyNode, ProxyRoutingConfig } from '../types';
+import { openAuthenticatedEventSource } from '../utils/sseClient';
 
 interface ProxyPoolPanelProps {
   authToken: string | null;
@@ -89,11 +90,11 @@ export const ProxyPoolPanel: React.FC<ProxyPoolPanelProps> = ({ authToken, isTea
 
   useEffect(() => {
     void fetchPool();
-    const evt = new EventSource('/api/events');
-    const refresh = () => void fetchPool();
-    evt.addEventListener('proxy:updated', refresh);
-    return () => evt.close();
-  }, [fetchPool]);
+    return openAuthenticatedEventSource(authToken, (evt) => {
+      const refresh = () => void fetchPool();
+      evt.addEventListener('proxy:updated', refresh);
+    });
+  }, [fetchPool, authToken]);
 
   const handleScanPool = async () => {
     if (!authToken || !isTeamManager) return;

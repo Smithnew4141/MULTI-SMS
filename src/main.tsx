@@ -99,24 +99,6 @@ try {
   safeOverrideWindowProp('fetch', patchedFetch);
 } catch {}
 
-try {
-  const NativeEventSource = window.EventSource;
-  if (NativeEventSource) {
-    const PatchedEventSource = function (url: string | URL, eventSourceInitDict?: EventSourceInit) {
-      let nextUrl = String(url);
-      try {
-        const token = getActiveAuthToken();
-        if (token && nextUrl.startsWith('/api/events') && !nextUrl.includes('token=')) {
-          nextUrl += `${nextUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
-        }
-      } catch {}
-      return new NativeEventSource(nextUrl, eventSourceInitDict);
-    } as unknown as typeof EventSource;
-    PatchedEventSource.prototype = NativeEventSource.prototype;
-    safeOverrideWindowProp('EventSource', PatchedEventSource);
-  }
-} catch {}
-
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
     <App />

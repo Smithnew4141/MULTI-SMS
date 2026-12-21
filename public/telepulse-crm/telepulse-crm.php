@@ -1,11 +1,11 @@
 <?php
 /**
  * Plugin Name: TelePulse CRM - Standalone Telegram Marketing & Live Dispatcher
- * Plugin URI:  https://ais-pre-hk3il5i7kfngbdwpaxyfab-94552089190.asia-southeast1.run.app
- * Description: Standalone Telegram & Mobile SMS Marketing, Bulk Dispatcher & Phone Number Filter for WordPress. Pre-configured with Telegram Core MTProto (App API ID: 37979808, API Hash: 8ed857b64a55e9aa61468ab6b2fa6240), Excel Importer and SMS8.io / Direct Mobile SMS Gateway for immediate live messaging to any phone number.
- * Version:     2.3.1
+ * Plugin URI:  https://wordpress.org/plugins/
+ * Description: Standalone Telegram & Mobile SMS Marketing, Bulk Dispatcher & Phone Number Filter for WordPress. Configure your own Telegram MTProto credentials (from my.telegram.org), Bot Token, and SMS gateway directly in the admin settings.
+ * Version:     2.4.0
  * Author:      TelePulse Enterprise
- * Author URI:  https://ais-pre-hk3il5i7kfngbdwpaxyfab-94552089190.asia-southeast1.run.app
+ * Author URI:  https://wordpress.org/plugins/
  * License:     GPL-2.0+
  * License URI: http://www.gnu.org/licenses/gpl-2.0.txt
  * Text Domain: telepulse-crm
@@ -16,11 +16,11 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-// Pre-configured Telegram Core MTProto Credentials
-define('TELEPULSE_CRM_VERSION', '2.3.1');
-define('TELEPULSE_DEFAULT_API_ID', '37979808');
-define('TELEPULSE_DEFAULT_API_HASH', '8ed857b64a55e9aa61468ab6b2fa6240');
-define('TELEPULSE_DEFAULT_APP_URL', 'https://ais-pre-hk3il5i7kfngbdwpaxyfab-94552089190.asia-southeast1.run.app');
+// Version & empty defaults (enter your own credentials in WordPress Admin > TelePulse CRM > API Settings)
+define('TELEPULSE_CRM_VERSION', '2.4.0');
+define('TELEPULSE_DEFAULT_API_ID', '');
+define('TELEPULSE_DEFAULT_API_HASH', '');
+define('TELEPULSE_DEFAULT_APP_URL', '');
 
 class TelePulse_CRM_Standalone_Plugin {
 
@@ -100,12 +100,12 @@ class TelePulse_CRM_Standalone_Plugin {
                     <div>
                         <strong style="color: #0369a1; font-size: 15px;">🚀 TelePulse CRM প্লাগইন সফলভাবে সক্রিয় হয়েছে!</strong>
                         <p style="margin: 4px 0 0; color: #334155; font-size: 13px;">
-                            টেলিগ্রাম কোর প্রোটোকল (App API ID: <strong><?php echo esc_html(get_option('telepulse_api_id', TELEPULSE_DEFAULT_API_ID)); ?></strong>) আগে থেকেই কনফিগার করা আছে। কোনো এক্সটার্নাল সেটআপ ছাড়াই এখনই সরাসরি লাইভ মেসেজ পাঠান।
+                            শুরু করতে <strong>এপিআই কনফিগারেশন</strong> পেজে আপনার নিজের Telegram App API ID, API Hash (my.telegram.org) অথবা Bot Token ও Cloud App URL সেট করুন।
                         </p>
                     </div>
                     <div>
-                        <a href="<?php echo esc_url(admin_url('admin.php?page=telepulse-crm')); ?>" class="button button-primary" style="background: #0284c7; border-color: #0284c7; padding: 6px 16px; height: auto; font-size: 13px; font-weight: 600;">
-                            লাইভ ডিসপ্যাচার খুলুন &rarr;
+                        <a href="<?php echo esc_url(admin_url('admin.php?page=telepulse-crm-settings')); ?>" class="button button-primary" style="background: #0284c7; border-color: #0284c7; padding: 6px 16px; height: auto; font-size: 13px; font-weight: 600;">
+                            এপিআই সেটিংস খুলুন &rarr;
                         </a>
                     </div>
                 </div>
@@ -114,26 +114,72 @@ class TelePulse_CRM_Standalone_Plugin {
         }
     }
 
+    public function sanitize_yes_no($value) {
+        return $value === 'yes' ? 'yes' : 'no';
+    }
+
+    public function sanitize_delay($value) {
+        $n = intval($value);
+        if ($n < 2) return 2;
+        if ($n > 30) return 30;
+        return $n;
+    }
+
+    public function sanitize_external_url_setting($value) {
+        $url = esc_url_raw(trim((string)$value));
+        if (empty($url)) return '';
+        return $this->is_safe_external_url($url) ? $url : '';
+    }
+
+    private function is_safe_external_url($url) {
+        if (empty($url) || !is_string($url)) {
+            return false;
+        }
+        $parts = wp_parse_url($url);
+        if (!$parts || empty($parts['scheme']) || empty($parts['host'])) {
+            return false;
+        }
+        $scheme = strtolower($parts['scheme']);
+        if (!in_array($scheme, array('http', 'https'), true)) {
+            return false;
+        }
+        $host = strtolower(trim($parts['host'], '[]'));
+        if ($host === 'localhost' || substr($host, -6) === '.local' || $host === 'metadata.google.internal' || $host === '169.254.169.254') {
+            return false;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP)) {
+            if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return false;
+            }
+        } else {
+            $resolved = gethostbyname($host);
+            if (filter_var($resolved, FILTER_VALIDATE_IP) && !filter_var($resolved, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public function register_settings() {
-        register_setting('telepulse_settings_group', 'telepulse_api_id');
-        register_setting('telepulse_settings_group', 'telepulse_api_hash');
-        register_setting('telepulse_settings_group', 'telepulse_phone_number');
-        register_setting('telepulse_settings_group', 'telepulse_bot_token');
-        register_setting('telepulse_settings_group', 'telepulse_antiban_delay');
-        register_setting('telepulse_settings_group', 'telepulse_default_country');
-        register_setting('telepulse_settings_group', 'telepulse_sync_woocommerce');
-        register_setting('telepulse_settings_group', 'telepulse_sync_forms');
-        register_setting('telepulse_settings_group', 'telepulse_app_url');
-        register_setting('telepulse_settings_group', 'telepulse_sms_gateway_url');
-        register_setting('telepulse_settings_group', 'telepulse_sms8_key');
+        register_setting('telepulse_settings_group', 'telepulse_api_id', array('sanitize_callback' => 'sanitize_text_field'));
+        register_setting('telepulse_settings_group', 'telepulse_api_hash', array('sanitize_callback' => 'sanitize_text_field'));
+        register_setting('telepulse_settings_group', 'telepulse_phone_number', array('sanitize_callback' => 'sanitize_text_field'));
+        register_setting('telepulse_settings_group', 'telepulse_bot_token', array('sanitize_callback' => 'sanitize_text_field'));
+        register_setting('telepulse_settings_group', 'telepulse_antiban_delay', array('sanitize_callback' => array($this, 'sanitize_delay')));
+        register_setting('telepulse_settings_group', 'telepulse_default_country', array('sanitize_callback' => 'sanitize_text_field'));
+        register_setting('telepulse_settings_group', 'telepulse_sync_woocommerce', array('sanitize_callback' => array($this, 'sanitize_yes_no')));
+        register_setting('telepulse_settings_group', 'telepulse_sync_forms', array('sanitize_callback' => array($this, 'sanitize_yes_no')));
+        register_setting('telepulse_settings_group', 'telepulse_app_url', array('sanitize_callback' => array($this, 'sanitize_external_url_setting')));
+        register_setting('telepulse_settings_group', 'telepulse_sms_gateway_url', array('sanitize_callback' => array($this, 'sanitize_external_url_setting')));
+        register_setting('telepulse_settings_group', 'telepulse_sms8_key', array('sanitize_callback' => 'sanitize_text_field'));
     }
 
     public function register_admin_menus() {
-        // Main Menu
+        // Main Menu (Administrator only)
         add_menu_page(
             __('TelePulse CRM', 'telepulse-crm'),
             __('TelePulse CRM', 'telepulse-crm'),
-            'edit_posts',
+            'manage_options',
             'telepulse-crm',
             array($this, 'render_dispatcher_page'),
             'dashicons-megaphone',
@@ -145,7 +191,7 @@ class TelePulse_CRM_Standalone_Plugin {
             'telepulse-crm',
             __('লাইভ মেসেজ সেন্ডার (Live Dispatcher)', 'telepulse-crm'),
             __('🚀 লাইভ সেন্ডার', 'telepulse-crm'),
-            'edit_posts',
+            'manage_options',
             'telepulse-crm',
             array($this, 'render_dispatcher_page')
         );
@@ -155,7 +201,7 @@ class TelePulse_CRM_Standalone_Plugin {
             'telepulse-crm',
             __('নম্বর ফিল্টার ও ভ্যালিডেটর (Number Filter)', 'telepulse-crm'),
             __('🔍 নম্বর ফিল্টার', 'telepulse-crm'),
-            'edit_posts',
+            'manage_options',
             'telepulse-crm-filter',
             array($this, 'render_filter_page')
         );
@@ -175,7 +221,7 @@ class TelePulse_CRM_Standalone_Plugin {
             'telepulse-crm',
             __('ফুল ক্লাউড অ্যাপ (Cloud Hub View)', 'telepulse-crm'),
             __('🌐 ফুল ক্লাউড অ্যাপ', 'telepulse-crm'),
-            'edit_posts',
+            'manage_options',
             'telepulse-crm-cloud',
             array($this, 'render_cloud_page')
         );
@@ -259,10 +305,11 @@ class TelePulse_CRM_Standalone_Plugin {
                             Telegram Bot Token:
                         </span>
                         <input 
-                            type="text" 
+                            type="password" 
+                            autocomplete="new-password"
                             id="tp-bot-token" 
                             value="<?php echo esc_attr($bot_token); ?>" 
-                            placeholder="7391029481:AAFj90_KlmNopQrsTuvWxyz1234567890" 
+                            placeholder="123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ" 
                             style="flex: 1; background: #020617; border: 1px solid #475569; border-radius: 6px; color: #f8fafc; padding: 6px 10px; font-size: 12px; font-family: monospace;"
                         />
                     </div>
@@ -408,7 +455,7 @@ class TelePulse_CRM_Standalone_Plugin {
                             </label>
                             <select id="tp-engine-mode" onchange="TelePulseDispatcher.handleEngineChange(this.value)" style="width: 100%; border: 1px solid #0284c7; border-radius: 6px; padding: 6px 10px; font-size: 12px; font-weight: 600; background: #f0f9ff;">
                                 <option value="mobile_sms" selected>📱 সরাসরি মোবাইল SMS গেটওয়ে (যেকোনো নম্বরে সরাসরি যাবে)</option>
-                                <option value="mtproto">⚡ MTProto Core Protocol (API ID: 37979808 - নম্বরে টেলিগ্রাম)</option>
+                                <option value="mtproto">⚡ MTProto Core Protocol (নম্বরে টেলিগ্রাম)</option>
                                 <option value="bot_api">🤖 Telegram Bot API (বট গ্রাহক ও চ্যানেল)</option>
                                 <option value="dry_run">🧪 ড্রাই রান / সিমুলেশন টেস্ট</option>
                             </select>
@@ -443,10 +490,11 @@ class TelePulse_CRM_Standalone_Plugin {
                                 🔑 SMS8.io API Key (app.sms8.io থেকে সংগৃহীত):
                             </label>
                             <input 
-                                type="text" 
+                                type="password" 
+                                autocomplete="new-password"
                                 id="tp-sms8-key" 
                                 value="<?php echo esc_attr($sms8_key); ?>" 
-                                placeholder="এখানে আপনার SMS8 API Key দিন (যেমন: f8a9b2c3d4e5...)" 
+                                placeholder="এখানে আপনার SMS8 API Key দিন" 
                                 style="width: 100%; border: 1px solid #0284c7; border-radius: 6px; padding: 7px 10px; font-size: 12px; font-family: monospace; background: #f8fafc;" 
                             />
                             <p style="margin: 5px 0 0; font-size: 11px; color: #0369a1; line-height: 1.4;">
@@ -556,6 +604,7 @@ class TelePulse_CRM_Standalone_Plugin {
             let sentCount = 0;
             let failedCount = 0;
             let activeBotUsername = '<?php echo esc_js($bot_username); ?>';
+            const tpAjaxNonce = '<?php echo esc_js(wp_create_nonce('telepulse_ajax_nonce')); ?>';
 
             function updateCount() {
                 const raw = document.getElementById('tp-target-numbers').value;
@@ -580,7 +629,11 @@ class TelePulse_CRM_Standalone_Plugin {
 
                 row.style.color = color;
                 row.style.marginBottom = '4px';
-                row.innerHTML = `<span style="color:#64748b;">[${time}]</span> ${text}`;
+                const ts = document.createElement('span');
+                ts.style.color = '#64748b';
+                ts.textContent = `[${time}] `;
+                row.appendChild(ts);
+                row.appendChild(document.createTextNode(String(text ?? '')));
                 term.appendChild(row);
                 term.scrollTop = term.scrollHeight;
             }
@@ -600,17 +653,34 @@ class TelePulse_CRM_Standalone_Plugin {
                 try {
                     const fd = new FormData();
                     fd.append('action', 'telepulse_verify_bot');
+                    fd.append('nonce', tpAjaxNonce);
                     fd.append('token', token);
 
                     const res = await fetch(ajaxurl, { method: 'POST', body: fd });
                     const json = await res.json();
 
                     if (json.success) {
-                        activeBotUsername = json.data.bot_username;
+                        activeBotUsername = String(json.data.bot_username || '');
                         document.getElementById('tp-bot-status-badge').innerText = 'BOT VERIFIED';
                         document.getElementById('tp-bot-status-badge').style.background = '#10b981';
-                        document.getElementById('tp-bot-summary-text').innerHTML = 
-                            `সংযুক্ত বোট: <strong style="color:#38bdf8;">${json.data.bot_name}</strong> (<a href="${json.data.bot_link}" target="_blank" style="color:#c084fc; text-decoration:underline;">@${json.data.bot_username}</a>) | প্রস্তুত`;
+                        const summaryEl = document.getElementById('tp-bot-summary-text');
+                        summaryEl.textContent = '';
+                        summaryEl.appendChild(document.createTextNode('সংযুক্ত বোট: '));
+                        const nameStrong = document.createElement('strong');
+                        nameStrong.style.color = '#38bdf8';
+                        nameStrong.textContent = String(json.data.bot_name || 'Telegram Bot');
+                        summaryEl.appendChild(nameStrong);
+                        summaryEl.appendChild(document.createTextNode(' ('));
+                        const safeLink = document.createElement('a');
+                        const botHref = /^https:\/\/t\.me\//i.test(String(json.data.bot_link || '')) ? String(json.data.bot_link) : '#';
+                        safeLink.href = botHref;
+                        safeLink.target = '_blank';
+                        safeLink.rel = 'noopener noreferrer';
+                        safeLink.style.color = '#c084fc';
+                        safeLink.style.textDecoration = 'underline';
+                        safeLink.textContent = '@' + activeBotUsername;
+                        summaryEl.appendChild(safeLink);
+                        summaryEl.appendChild(document.createTextNode(') | প্রস্তুত'));
                         logTerminal(`✅ বোট ভেরিফাই সম্পন্ন! বোটের নাম: ${json.data.bot_name} (@${json.data.bot_username})`, 'success');
                         logTerminal(`🔗 বোট লিংক: ${json.data.bot_link}`, 'sys');
                     } else {
@@ -637,6 +707,7 @@ class TelePulse_CRM_Standalone_Plugin {
                 try {
                     const fd = new FormData();
                     fd.append('action', 'telepulse_get_bot_subscribers');
+                    fd.append('nonce', tpAjaxNonce);
                     fd.append('token', token);
 
                     let res = await fetch(ajaxurl, { method: 'POST', body: fd });
@@ -647,6 +718,7 @@ class TelePulse_CRM_Standalone_Plugin {
                         logTerminal('⚠️ পুরনো ওয়েবহুক সক্রিয় থাকায় সিঙ্ক বাধাগ্রস্ত হয়েছিল। সিস্টেম স্বয়ংক্রিয়ভাবে ওয়েবহুক মুছে ফেলছে...', 'warn');
                         const delFd = new FormData();
                         delFd.append('action', 'telepulse_delete_webhook');
+                        delFd.append('nonce', tpAjaxNonce);
                         delFd.append('token', token);
                         await fetch(ajaxurl, { method: 'POST', body: delFd });
                         logTerminal('✅ পুরনো ওয়েবহুক পরিষ্কার করা হয়েছে! এখন পুনরায় সিঙ্ক করা হচ্ছে...', 'sys');
@@ -700,6 +772,7 @@ class TelePulse_CRM_Standalone_Plugin {
                 try {
                     const fd = new FormData();
                     fd.append('action', 'telepulse_delete_webhook');
+                    fd.append('nonce', tpAjaxNonce);
                     fd.append('token', token);
 
                     const res = await fetch(ajaxurl, { method: 'POST', body: fd });
@@ -833,6 +906,7 @@ class TelePulse_CRM_Standalone_Plugin {
                     const sms8Key = document.getElementById('tp-sms8-key') ? document.getElementById('tp-sms8-key').value.trim() : '';
                     const formData = new FormData();
                     formData.append('action', 'telepulse_live_send_single');
+                    formData.append('nonce', tpAjaxNonce);
                     formData.append('phone', phone);
                     formData.append('message', personalizedMessage);
                     formData.append('engine', engine);
@@ -1231,22 +1305,39 @@ invalid_test_123</textarea>
                 document.getElementById('tp-filter-summary-text').innerText = 
                     `মোট স্ক্যান: ${lines.length} | ভ্যালিড নম্বর: ${validNumbers.length} | ডুপ্লিকেট: ${dupes} | বাতিল: ${invalids}`;
 
-                // Render Table
+                // Render Table safely using textContent to prevent HTML injection
                 const tbody = document.getElementById('tp-filter-table-body');
                 tbody.innerHTML = '';
                 results.forEach(r => {
                     const tr = document.createElement('tr');
-                    const badge = r.isValid 
-                        ? '<span style="color:#10b981;font-weight:600;">✓ ভ্যালিড</span>' 
-                        : `<span style="color:#ef4444;font-size:12px;">✗ ${r.status}</span>`;
-
-                    tr.innerHTML = `
-                        <td>${r.idx}</td>
-                        <td><strong>${r.formatted}</strong></td>
-                        <td style="color:#64748b;">${r.raw}</td>
-                        <td>${r.carrier}</td>
-                        <td>${badge}</td>
-                    `;
+                    const tdIdx = document.createElement('td');
+                    tdIdx.textContent = String(r.idx);
+                    const tdFmt = document.createElement('td');
+                    const strongFmt = document.createElement('strong');
+                    strongFmt.textContent = String(r.formatted || '');
+                    tdFmt.appendChild(strongFmt);
+                    const tdRaw = document.createElement('td');
+                    tdRaw.style.color = '#64748b';
+                    tdRaw.textContent = String(r.raw || '');
+                    const tdCar = document.createElement('td');
+                    tdCar.textContent = String(r.carrier || '');
+                    const tdStat = document.createElement('td');
+                    const badge = document.createElement('span');
+                    if (r.isValid) {
+                        badge.style.color = '#10b981';
+                        badge.style.fontWeight = '600';
+                        badge.textContent = '✓ ভ্যালিড';
+                    } else {
+                        badge.style.color = '#ef4444';
+                        badge.style.fontSize = '12px';
+                        badge.textContent = '✗ ' + String(r.status || '');
+                    }
+                    tdStat.appendChild(badge);
+                    tr.appendChild(tdIdx);
+                    tr.appendChild(tdFmt);
+                    tr.appendChild(tdRaw);
+                    tr.appendChild(tdCar);
+                    tr.appendChild(tdStat);
                     tbody.appendChild(tr);
                 });
             }
@@ -1336,10 +1427,10 @@ invalid_test_123</textarea>
                                     value="<?php echo esc_attr($api_id); ?>" 
                                     class="regular-text code" 
                                     style="width: 400px; font-weight: 700; color: #0369a1;" 
-                                    required 
+                                    placeholder="my.telegram.org থেকে প্রাপ্ত api_id"
                                 />
-                                <span class="description" style="color: #10b981; font-weight: 600; margin-left: 10px;">
-                                    ✓ Pre-configured (সক্রিয়)
+                                <span class="description" style="color: #64748b; margin-left: 10px;">
+                                    <?php echo !empty($api_id) ? '✓ Configured' : 'my.telegram.org থেকে নিন'; ?>
                                 </span>
                             </td>
                         </tr>
@@ -1350,16 +1441,17 @@ invalid_test_123</textarea>
                             </th>
                             <td>
                                 <input 
-                                    type="text" 
+                                    type="password" 
+                                    autocomplete="new-password"
                                     id="telepulse_api_hash" 
                                     name="telepulse_api_hash" 
                                     value="<?php echo esc_attr($api_hash); ?>" 
                                     class="regular-text code" 
                                     style="width: 400px; font-family: monospace;" 
-                                    required 
+                                    placeholder="my.telegram.org থেকে প্রাপ্ত api_hash"
                                 />
-                                <span class="description" style="color: #10b981; font-weight: 600; margin-left: 10px;">
-                                    ✓ Pre-configured (সক্রিয়)
+                                <span class="description" style="color: #64748b; margin-left: 10px;">
+                                    <?php echo !empty($api_hash) ? '✓ Configured' : 'my.telegram.org থেকে নিন'; ?>
                                 </span>
                             </td>
                         </tr>
@@ -1388,7 +1480,8 @@ invalid_test_123</textarea>
                             </th>
                             <td>
                                 <input 
-                                    type="text" 
+                                    type="password" 
+                                    autocomplete="new-password"
                                     id="telepulse_bot_token" 
                                     name="telepulse_bot_token" 
                                     value="<?php echo esc_attr($bot_token); ?>" 
@@ -1647,15 +1740,21 @@ invalid_test_123</textarea>
 
         <script>
         window.TelePulseCloud = {
+            nonce: '<?php echo esc_js(wp_create_nonce('telepulse_ajax_nonce')); ?>',
             saveAppUrl: function() {
                 const url = document.getElementById('tp-cloud-app-url-input').value.trim();
                 if (!url) return;
                 const fd = new FormData();
                 fd.append('action', 'telepulse_save_cloud_url');
+                fd.append('nonce', window.TelePulseCloud.nonce);
                 fd.append('app_url', url);
                 fetch(ajaxurl, { method: 'POST', body: fd }).then(r => r.json()).then(data => {
-                    alert('ক্লাউড URL সফলভাবে সংরক্ষণ করা হয়েছে!');
-                    window.location.reload();
+                    if (data && data.success) {
+                        alert('ক্লাউড URL সফলভাবে সংরক্ষণ করা হয়েছে!');
+                        window.location.reload();
+                    } else {
+                        alert((data && data.data && data.data.error) || 'Invalid URL — একটি বৈধ পাবলিক HTTP/HTTPS URL দিন।');
+                    }
                 });
             }
         };
@@ -1722,8 +1821,9 @@ invalid_test_123</textarea>
     // AJAX ACTIONS
     // =========================================================================
     public function ajax_live_send_single() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
 
         $phone = isset($_POST['phone']) ? trim(sanitize_text_field($_POST['phone'])) : '';
@@ -1841,8 +1941,16 @@ invalid_test_123</textarea>
 
         // 3. DIRECT MOBILE SMS GATEWAY ENGINE (যেকোনো নম্বরে সরাসরি মোবাইল SMS)
         if ($engine === 'mobile_sms') {
-            $sms_url_template = isset($_POST['sms_url']) ? trim($_POST['sms_url']) : get_option('telepulse_sms_gateway_url', '');
-            $sms8_key = isset($_POST['sms8_key']) ? trim($_POST['sms8_key']) : get_option('telepulse_sms8_key', '');
+            $sms_url_raw = isset($_POST['sms_url']) ? esc_url_raw(trim(wp_unslash($_POST['sms_url']))) : get_option('telepulse_sms_gateway_url', '');
+            $sms_url_template = !empty($sms_url_raw) ? $sms_url_raw : '';
+            $sms8_key = isset($_POST['sms8_key']) ? sanitize_text_field(trim(wp_unslash($_POST['sms8_key']))) : get_option('telepulse_sms8_key', '');
+            if (!empty($sms_url_template) && !$this->is_safe_external_url($sms_url_template)) {
+                wp_send_json_error(array(
+                    'error' => 'নিরাপত্তা নীতি অনুযায়ী প্রাইভেট, লোকালহোস্ট বা অবৈধ SMS Gateway URL ব্যবহার করা যাবে না।',
+                    'phone' => $phone,
+                ));
+                return;
+            }
             if (!empty($sms8_key)) {
                 update_option('telepulse_sms8_key', $sms8_key);
             }
@@ -1938,7 +2046,15 @@ invalid_test_123</textarea>
                     $sms_url_template
                 );
 
-                $sms_res = wp_remote_get($target_url, array('timeout' => 15));
+                if (!$this->is_safe_external_url($target_url)) {
+                    wp_send_json_error(array(
+                        'error' => 'অবৈধ বা অনিরাপদ SMS Gateway URL।',
+                        'phone' => $phone,
+                    ));
+                    return;
+                }
+
+                $sms_res = wp_remote_get($target_url, array('timeout' => 15, 'redirection' => 0));
                 if (is_wp_error($sms_res)) {
                     wp_send_json_error(array(
                         'error' => 'SMS Gateway ত্রুটি: ' . $sms_res->get_error_message(),
@@ -2008,8 +2124,9 @@ invalid_test_123</textarea>
     }
 
     public function ajax_verify_bot() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
 
         $token = isset($_POST['token']) ? trim(sanitize_text_field($_POST['token'])) : '';
@@ -2050,8 +2167,9 @@ invalid_test_123</textarea>
     }
 
     public function ajax_get_bot_subscribers() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
 
         $token = isset($_POST['token']) ? trim(sanitize_text_field($_POST['token'])) : get_option('telepulse_bot_token', '');
@@ -2115,8 +2233,9 @@ invalid_test_123</textarea>
     }
 
     public function ajax_delete_webhook() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
         $token = isset($_POST['token']) ? trim(sanitize_text_field($_POST['token'])) : get_option('telepulse_bot_token', '');
         if (empty($token)) {
@@ -2136,8 +2255,9 @@ invalid_test_123</textarea>
     }
 
     public function ajax_save_bot_token() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
         $token = isset($_POST['token']) ? trim(sanitize_text_field($_POST['token'])) : '';
         update_option('telepulse_bot_token', $token);
@@ -2145,19 +2265,22 @@ invalid_test_123</textarea>
     }
 
     public function ajax_save_cloud_url() {
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
         if (!current_user_can('manage_options')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
-        $url = isset($_POST['app_url']) ? esc_url_raw($_POST['app_url']) : '';
-        if (!empty($url)) {
-            update_option('telepulse_app_url', $url);
+        $url = isset($_POST['app_url']) ? esc_url_raw(wp_unslash($_POST['app_url'])) : '';
+        if (empty($url) || !$this->is_safe_external_url($url)) {
+            wp_send_json_error(array('error' => 'Invalid or disallowed Cloud App URL'), 400);
         }
+        update_option('telepulse_app_url', $url);
         wp_send_json_success(array('app_url' => $url));
     }
 
     public function ajax_clean_numbers() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
         $raw = isset($_POST['raw']) ? sanitize_textarea_field($_POST['raw']) : '';
         $lines = preg_split('/[\r\n,]+/', $raw);
@@ -2172,22 +2295,24 @@ invalid_test_123</textarea>
     }
 
     public function ajax_save_settings() {
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
         if (!current_user_can('manage_options')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
         // Handled via options.php
         wp_send_json_success();
     }
 
     public function ajax_test_connection() {
-        if (!current_user_can('edit_posts')) {
-            wp_send_json_error(array('error' => 'Unauthorized'));
+        check_ajax_referer('telepulse_ajax_nonce', 'nonce');
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('error' => 'Unauthorized'), 403);
         }
         $api_id = get_option('telepulse_api_id', TELEPULSE_DEFAULT_API_ID);
         wp_send_json_success(array(
-            'connected' => true,
+            'connected' => !empty($api_id),
             'api_id'    => $api_id,
-            'status'    => 'Active & Configured',
+            'status'    => !empty($api_id) ? 'Active & Configured' : 'API ID not configured',
         ));
     }
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { openAuthenticatedEventSource } from '../utils/sseClient';
 import {
   PlugZap,
   Plus,
@@ -1013,13 +1014,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   };
 
   useEffect(() => {
-    const evt = new EventSource('/api/events');
-    const refresh = () => {
-      void fetchAllIntegrations();
-    };
-    evt.addEventListener('omnichannel:sync', refresh);
-    evt.addEventListener('api_pool:updated', refresh);
-    return () => evt.close();
+    return openAuthenticatedEventSource(authToken, (evt) => {
+      const refresh = () => {
+        void fetchAllIntegrations();
+      };
+      evt.addEventListener('omnichannel:sync', refresh);
+      evt.addEventListener('api_pool:updated', refresh);
+    });
   }, [authToken]);
 
   const isEmailLoginPlatform = (plat: MessagingPlatform): boolean =>
@@ -1119,7 +1120,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         ? connDeliveryMode === 'sandbox_test'
           ? 'sandbox_test'
           : 'live_api'
-        : isDirect && connDeliveryMode !== 'live_api' && connDeliveryMode !== 'custom_webhook' && connDeliveryMode !== 'sandbox_test'
+        : isDirect
         ? 'direct_login'
         : connDeliveryMode;
 

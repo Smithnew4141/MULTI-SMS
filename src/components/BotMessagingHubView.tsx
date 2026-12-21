@@ -42,10 +42,13 @@ import {
   parseUploadedSpreadsheet,
 } from '../services/telegramService';
 
+import { openAuthenticatedEventSource } from '../utils/sseClient';
+
 interface BotMessagingHubViewProps {
   contacts: Contact[];
   botConfig: TelegramBotConfig;
   currentUser: UserAccount;
+  authToken?: string | null;
   onUpdateBotConfig: (updates: Partial<TelegramBotConfig>) => void;
   onBulkAddContacts?: (newContacts: Partial<Contact>[]) => void;
   onCampaignLogCreated?: (log: VerifiedBroadcastLog) => void;
@@ -67,6 +70,7 @@ export const BotMessagingHubView: React.FC<BotMessagingHubViewProps> = ({
   contacts,
   botConfig,
   currentUser,
+  authToken,
   onUpdateBotConfig,
   onBulkAddContacts,
   onCampaignLogCreated,
@@ -170,7 +174,20 @@ export const BotMessagingHubView: React.FC<BotMessagingHubViewProps> = ({
 
   useEffect(() => {
     void refreshConsentStatus(false);
-    const evtSource = new EventSource('/api/events');
+    const activeToken =
+      authToken ||
+      (() => {
+        try {
+          return (
+            window.sessionStorage.getItem('telepulse_tab_auth_token_v1') ||
+            window.localStorage.getItem('telepulse_auth_token') ||
+            ''
+          );
+        } catch {
+          return '';
+        }
+      })();
+    const closeSse = openAuthenticatedEventSource(activeToken, (evtSource) => {
 
     const handleStatusSync = () => {
       void refreshConsentStatus(true);
@@ -223,10 +240,12 @@ export const BotMessagingHubView: React.FC<BotMessagingHubViewProps> = ({
       } catch {}
     });
 
+    });
+
     return () => {
-      evtSource.close();
+      closeSse();
     };
-  }, [refreshConsentStatus, onCampaignLogCreated]);
+  }, [authToken, refreshConsentStatus, onCampaignLogCreated]);
 
   // Fallback polling while bulk job is running
   useEffect(() => {

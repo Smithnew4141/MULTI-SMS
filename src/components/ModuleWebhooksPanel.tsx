@@ -13,6 +13,7 @@ import {
   Activity,
 } from 'lucide-react';
 import { ModuleWebhookEntry } from '../types';
+import { openAuthenticatedEventSource } from '../utils/sseClient';
 
 interface InlineModuleWebhookCardProps {
   slug: string;
@@ -268,12 +269,12 @@ export const ModuleWebhooksPanel: React.FC<ModuleWebhooksPanelProps> = ({
 
   useEffect(() => {
     void fetchRegistry();
-    const evt = new EventSource('/api/events');
-    const onWh = () => void fetchRegistry();
-    evt.addEventListener('webhook:event', onWh);
-    evt.addEventListener('webhook:registry-updated', onWh);
-    return () => evt.close();
-  }, [fetchRegistry]);
+    return openAuthenticatedEventSource(authToken, (evt) => {
+      const onWh = () => void fetchRegistry();
+      evt.addEventListener('webhook:event', onWh);
+      evt.addEventListener('webhook:registry-updated', onWh);
+    });
+  }, [fetchRegistry, authToken]);
 
   const activeModule = modules.find((m) => m.slug === selectedSlug) || modules[0] || null;
 

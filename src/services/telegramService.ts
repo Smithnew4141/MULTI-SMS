@@ -243,7 +243,19 @@ export function exportMultiSheetExcel(
  * Export data to standard CSV
  */
 export function exportToCSV(data: any[], fileName: string) {
-  const worksheet = XLSX.utils.json_to_sheet(data);
+  const safeRows = (Array.isArray(data) ? data : []).map((row) => {
+    if (!row || typeof row !== 'object') return row;
+    const next: Record<string, any> = {};
+    for (const [key, val] of Object.entries(row)) {
+      if (typeof val === 'string' && (/^[=@\t\r]/.test(val) || /^[+-][^0-9\s]/.test(val))) {
+        next[key] = `'${val}`;
+      } else {
+        next[key] = val;
+      }
+    }
+    return next;
+  });
+  const worksheet = XLSX.utils.json_to_sheet(safeRows);
   const csvContent = XLSX.utils.sheet_to_csv(worksheet);
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });

@@ -191,6 +191,12 @@ function buildCampaignPayload(uid: string, c: Campaign) {
 function buildChatMessagePayload(uid: string, m: ChatMessage) {
   const id = sanitizeId(m.id, 'msg');
   const contactId = sanitizeId(m.contactId, 'contact');
+  const safeCloudUrl = (raw?: string): string | undefined => {
+    if (!raw || typeof raw !== 'string') return undefined;
+    const clean = raw.trim();
+    if (!clean || clean.startsWith('data:')) return undefined;
+    return clampStr(clean, 1000);
+  };
   return stripUndefined({
     id,
     ownerId: uid,
@@ -211,7 +217,7 @@ function buildChatMessagePayload(uid: string, m: ChatMessage) {
         : undefined,
     connectionId: m.connectionId ? clampStr(m.connectionId, 128) : undefined,
     connectionLabel: m.connectionLabel ? clampStr(m.connectionLabel, 160) : undefined,
-    mediaUrl: m.mediaUrl ? clampStr(m.mediaUrl, 1000) : undefined,
+    mediaUrl: safeCloudUrl(m.mediaUrl),
     originalText: m.originalText ? clampStr(m.originalText, 4096) : undefined,
     translatedText: m.translatedText ? clampStr(m.translatedText, 4096) : undefined,
     translatedLang: m.translatedLang ? clampStr(m.translatedLang, 24) : undefined,
@@ -234,7 +240,7 @@ function buildChatMessagePayload(uid: string, m: ChatMessage) {
           type: m.attachment.type,
           name: clampStr(m.attachment.name, 255),
           size: m.attachment.size ? clampStr(m.attachment.size, 64) : undefined,
-          url: m.attachment.url ? clampStr(m.attachment.url, 1000) : undefined,
+          url: safeCloudUrl(m.attachment.url),
           durationSec:
             typeof m.attachment.durationSec === 'number'
               ? Math.max(0, Math.floor(m.attachment.durationSec))
@@ -489,11 +495,25 @@ export async function deleteCampaignFromFirestore(uid: string, campaignId: strin
   }
 }
 
-export async function saveChatMessageToFirestore(uid: string, msg: ChatMessage): Promise<void> {
+export async function saveChatMessageToFirestore(
+  uid: string,
+  msg: ChatMessage,
+  parentContact?: Contact
+): Promise<void> {
   const cleanUid = sanitizeId(uid);
   const payload = buildChatMessagePayload(cleanUid, msg);
   const path = `users/${cleanUid}/chatMessages/${payload.id}`;
   try {
+    const contactRef = doc(db, 'users', cleanUid, 'contacts', payload.contactId);
+    const contactSnap = await getDoc(contactRef);
+    if (!contactSnap.exists()) {
+      if (parentContact) {
+        await saveContactToFirestore(cleanUid, { ...parentContact, id: payload.contactId });
+      } else {
+        // Parent contact does not exist in Firestore yet; skip write to satisfy relational rules
+        return;
+      }
+    }
     const ref = doc(db, 'users', cleanUid, 'chatMessages', payload.id);
     const snap = await getDoc(ref);
     if (!snap.exists()) {

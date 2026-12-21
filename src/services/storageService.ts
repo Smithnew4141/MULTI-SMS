@@ -75,8 +75,33 @@ function save<T>(key: string, data: T): void {
   try {
     localStorage.setItem(key, JSON.stringify(data));
   } catch (e) {
-    console.error('Storage save error:', e);
+    console.warn('Storage save skipped (quota):', key, e);
   }
+}
+
+function compactChatsForLocalStorage(
+  chats: Record<string, ChatMessage[]>,
+  maxPerThread = 40,
+  maxDataUrlLen = 64 * 1024
+): Record<string, ChatMessage[]> {
+  const out: Record<string, ChatMessage[]> = {};
+  for (const [cid, list] of Object.entries(chats || {})) {
+    if (!Array.isArray(list)) continue;
+    out[cid] = list.slice(-maxPerThread).map((m) => {
+      const stripIfLargeData = (u?: string) =>
+        u && u.startsWith('data:') && u.length > maxDataUrlLen ? undefined : u;
+      const nextMediaUrl = stripIfLargeData(m.mediaUrl);
+      const nextAtt = m.attachment
+        ? { ...m.attachment, ...(m.attachment.url ? { url: stripIfLargeData(m.attachment.url) } : {}) }
+        : undefined;
+      return {
+        ...m,
+        mediaUrl: nextMediaUrl,
+        ...(nextAtt ? { attachment: nextAtt } : {}),
+      };
+    });
+  }
+  return out;
 }
 
 export const storageService = {
@@ -87,7 +112,19 @@ export const storageService = {
   setCampaigns: (campaigns: Campaign[]) => save(STORAGE_KEYS.CAMPAIGNS, campaigns),
 
   getChats: (): Record<string, ChatMessage[]> => load(STORAGE_KEYS.CHATS, initialChatMessages),
-  setChats: (chats: Record<string, ChatMessage[]>) => save(STORAGE_KEYS.CHATS, chats),
+  setChats: (chats: Record<string, ChatMessage[]>) => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(compactChatsForLocalStorage(chats, 40, 48 * 1024)));
+    } catch {
+      try {
+        localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(compactChatsForLocalStorage(chats, 15, 0)));
+      } catch {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.CHATS);
+        } catch {}
+      }
+    }
+  },
 
   getAutoResponses: (): AutoResponseRule[] => load(STORAGE_KEYS.AUTO_RESPONSES, initialAutoResponses),
   setAutoResponses: (rules: AutoResponseRule[]) => save(STORAGE_KEYS.AUTO_RESPONSES, rules),

@@ -103,21 +103,29 @@
 <body>
 
 <div class="card">
-  <h2>Subscribe to Receive Offers &amp; Updates</h2>
+  <h2>Subscribe for Offers &amp; Updates / অফার ও আপডেট পেতে সাবস্ক্রাইব করুন</h2>
 
   <form id="optinForm">
-    <label class="field-label" for="name">Your Name</label>
-    <input type="text" id="name" name="name" placeholder="Enter your full name" required />
+    <div style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;" aria-hidden="true">
+      <label for="website_url">Website</label>
+      <input type="text" id="website_url" name="website_url" tabindex="-1" autocomplete="off" />
+    </div>
 
-    <label class="field-label" for="phone">Phone Number</label>
-    <input type="tel" id="phone" name="phone" placeholder="+1234567890 or 01XXXXXXXXX" required />
+    <label class="field-label" for="name">Your Name / আপনার নাম</label>
+    <input type="text" id="name" name="name" placeholder="Enter your full name / আপনার পুরো নাম লিখুন" required />
+
+    <label class="field-label" for="phone">Phone Number / ফোন নম্বর</label>
+    <input type="tel" id="phone" name="phone" placeholder="+8801XXXXXXXXX or +1234567890" required />
 
     <label class="checkbox">
       <input type="checkbox" id="consent" name="consent" required />
-      <span>I voluntarily agree to receive marketing offers and updates via Telegram. I understand I can unsubscribe anytime by sending /stop.</span>
+      <span>I voluntarily agree to receive marketing offers and updates via Telegram. I can unsubscribe anytime by sending /stop. / আমি স্বেচ্ছায় টেলিগ্রামে আপডেট ও অফার পেতে সম্মতি দিচ্ছি এবং যেকোনো সময় /stop পাঠিয়ে আনসাবস্ক্রাইব করতে পারবো।</span>
     </label>
 
-    <button type="submit" id="submitBtn">Next Step — Join on Telegram</button>
+    <button type="submit" id="submitBtn">Next Step — Join on Telegram / পরবর্তী ধাপ</button>
+    <p style="margin:12px 0 0;font-size:12px;color:#64748b;line-height:1.45;">
+      Privacy notice: Your name and phone number are used solely to verify your opt-in and deliver requested updates. / আপনার তথ্য শুধুমাত্র সম্মতি যাচাই ও আপডেট পাঠানোর জন্য ব্যবহৃত হবে।
+    </p>
     <div id="status"></div>
   </form>
 </div>
@@ -156,16 +164,17 @@ form.addEventListener("submit", async (e) => {
   const name = document.getElementById("name").value.trim();
   const phone = document.getElementById("phone").value.trim();
   const consent = document.getElementById("consent").checked;
+  const website_url = document.getElementById("website_url").value.trim();
 
   if (!name || !phone) {
     statusEl.className = "error";
-    statusEl.textContent = "Please enter your name and phone number.";
+    statusEl.textContent = "Please enter your name and phone number. / অনুগ্রহ করে আপনার নাম ও ফোন নম্বর দিন।";
     return;
   }
 
   if (!consent) {
     statusEl.className = "error";
-    statusEl.textContent = "Please check the consent box to subscribe.";
+    statusEl.textContent = "Please check the consent box to subscribe. / সাবস্ক্রাইব করতে সম্মতি বক্সে টিক দিন।";
     return;
   }
 
@@ -177,7 +186,7 @@ form.addEventListener("submit", async (e) => {
     const res = await fetch(BACKEND_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, phone, consent: true, source: "web_optin_form" }),
+      body: JSON.stringify({ name, phone, consent: true, source: "web_optin_form", website_url }),
     });
 
     const data = await res.json().catch(() => ({}));
