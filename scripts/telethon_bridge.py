@@ -228,7 +228,16 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
 
     if action == "send_message":
         from telethon.tl.functions.contacts import ImportContactsRequest, ResolvePhoneRequest
-        from telethon.tl.types import InputPhoneContact
+        from telethon.tl.types import (
+            DocumentAttributeAnimated,
+            DocumentAttributeAudio,
+            DocumentAttributeFilename,
+            DocumentAttributeSticker,
+            DocumentAttributeVideo,
+            InputPhoneContact,
+            InputStickerSetEmpty,
+        )
+        import re as _re
 
         target = str(req.get("target") or "").strip()
         fallback_username = str(req.get("fallbackUsername") or "").strip().lstrip("@")
@@ -238,10 +247,28 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
         parse_mode = req.get("parseMode") or None
         if parse_mode not in ("html", "md", "markdown"):
             parse_mode = None
-        if (not target and not fallback_username and not fallback_phone) or not text:
-            return {"success": False, "error": "target and text are required."}
+
+        media_path = str(req.get("mediaPath") or "").strip()
+        media_type = str(req.get("mediaType") or "").strip().lower()
+        file_name = str(req.get("fileName") or "").strip()
+        mime_type = str(req.get("mimeType") or "").strip().lower()
+        try:
+            duration_sec = int(float(req.get("durationSec") or 0))
+        except Exception:
+            duration_sec = 0
+
+        has_media = bool(media_path)
+        if has_media:
+            media_dir = os.path.realpath(os.path.join(APP_ROOT, ".telepulse-media"))
+            resolved_media = os.path.realpath(media_path)
+            if not resolved_media.startswith(media_dir + os.sep) or not os.path.isfile(resolved_media):
+                return {"success": False, "error": "Attachment file is missing or outside the secure media store."}
+            media_path = resolved_media
+
+        if (not target and not fallback_username and not fallback_phone) or (not text and not has_media):
+            return {"success": False, "error": "target and text (or mediaPath) are required."}
         client = TelegramClient(
-            StringSession(session_string), api_id, api_hash, proxy=proxy, connection_retries=2, timeout=20
+            StringSession(session_string), api_id, api_hash, proxy=proxy, connection_retries=2, timeout=30
         )
         try:
             await client.connect()
@@ -338,7 +365,51 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
                     "error": str(last_err) if last_err else f"Could not resolve Telegram recipient '{target or fallback_phone}'.",
                 }
 
-            msg = await client.send_message(resolved_entity, text, parse_mode=parse_mode)
+            if has_media:
+                is_placeholder = bool(
+                    _re.match(r"^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b", text, _re.IGNORECASE)
+                )
+                caption = None if (not text or is_placeholder or media_type == "sticker") else text
+                attrs: list[Any] = []
+                safe_file_name = _re.sub(r'[\\/:*?"<>|]+', "_", file_name).strip() if file_name else os.path.basename(media_path)
+                if media_type == "gif":
+                    attrs.append(DocumentAttributeAnimated())
+                elif media_type == "sticker":
+                    attrs.append(DocumentAttributeSticker(alt="", stickerset=InputStickerSetEmpty()))
+                elif media_type == "voice":
+                    attrs.append(DocumentAttributeAudio(duration=max(1, duration_sec or 1), voice=True))
+                elif media_type == "audio":
+                    attrs.append(
+                        DocumentAttributeAudio(
+                            duration=max(0, duration_sec),
+                            voice=False,
+                            title=safe_file_name or "Audio",
+                        )
+                    )
+                elif media_type == "video":
+                    attrs.append(
+                        DocumentAttributeVideo(
+                            duration=max(0, duration_sec),
+                            w=0,
+                            h=0,
+                            supports_streaming=True,
+                        )
+                    )
+                if media_type in ("document", "audio", "video") and safe_file_name:
+                    attrs.append(DocumentAttributeFilename(file_name=safe_file_name))
+
+                msg = await client.send_file(
+                    resolved_entity,
+                    file=media_path,
+                    caption=caption,
+                    parse_mode=parse_mode if caption else None,
+                    voice_note=(media_type == "voice"),
+                    supports_streaming=(media_type == "video"),
+                    force_document=(media_type == "document"),
+                    attributes=attrs if attrs else None,
+                )
+            else:
+                msg = await client.send_message(resolved_entity, text, parse_mode=parse_mode)
             return {
                 "success": True,
                 "messageId": getattr(msg, "id", None),
@@ -349,6 +420,233 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
             }
         except errors.FloodWaitError as fw:
             return {"success": False, "error": f"FLOOD_WAIT_{fw.seconds}", "floodWaitSeconds": fw.seconds}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+        finally:
+            await client.disconnect()
+
+    if action == "fetch_recent_messages":
+        import hashlib as _hashlib
+
+        dialog_limit = max(1, min(25, int(req.get("dialogLimit") or 12)))
+        per_dialog = max(1, min(20, int(req.get("messagesPerDialog") or 8)))
+        download_media = bool(req.get("downloadMedia", True))
+        max_bytes = 8 * 1024 * 1024
+        media_dir = os.path.join(APP_ROOT, ".telepulse-media")
+        os.makedirs(media_dir, exist_ok=True)
+
+        mime_to_ext = {
+            "image/jpeg": "jpg",
+            "image/jpg": "jpg",
+            "image/png": "png",
+            "image/webp": "webp",
+            "image/gif": "gif",
+            "image/avif": "avif",
+            "video/mp4": "mp4",
+            "video/webm": "webm",
+            "video/quicktime": "mov",
+            "video/3gpp": "3gp",
+            "audio/ogg": "ogg",
+            "audio/opus": "opus",
+            "audio/mpeg": "mp3",
+            "audio/mp3": "mp3",
+            "audio/mp4": "m4a",
+            "audio/x-m4a": "m4a",
+            "audio/wav": "wav",
+            "audio/webm": "weba",
+            "audio/aac": "aac",
+            "application/pdf": "pdf",
+            "text/plain": "txt",
+            "text/csv": "csv",
+            "application/zip": "zip",
+        }
+        blocked_exts = (".html", ".htm", ".svg", ".js", ".mjs", ".php", ".exe", ".bat", ".sh", ".ps1", ".dll")
+
+        def fmt_size(n: int) -> str:
+            return f"{n / (1024 * 1024):.1f} MB" if n > 1024 * 1024 else f"{max(1, round(n / 1024))} KB"
+
+        def safe_ext(mime: str, fname: str) -> Optional[str]:
+            clean = str(mime or "").split(";")[0].strip().lower()
+            if clean in mime_to_ext:
+                return mime_to_ext[clean]
+            if "." in fname:
+                cand = fname.rsplit(".", 1)[-1].lower()
+                if cand in mime_to_ext.values():
+                    return cand
+            return None
+
+        client = TelegramClient(
+            StringSession(session_string), api_id, api_hash, proxy=proxy, connection_retries=2, timeout=25
+        )
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                return {"success": False, "error": "Telethon session is not authorized."}
+
+            items = []
+            async for dlg in client.iter_dialogs(limit=dialog_limit):
+                if not dlg.is_user:
+                    continue
+                ent = dlg.entity
+                if getattr(ent, "bot", False) or getattr(ent, "deleted", False):
+                    continue
+                peer_id = str(getattr(ent, "id", "") or dlg.id or "").strip()
+                if not peer_id:
+                    continue
+                peer_username = str(getattr(ent, "username", "") or "").lstrip("@").strip()
+                peer_phone = normalize_phone(str(getattr(ent, "phone", "") or ""))
+                first = str(getattr(ent, "first_name", "") or "").strip()
+                last = str(getattr(ent, "last_name", "") or "").strip()
+                peer_name = f"{first} {last}".strip() or (f"@{peer_username}" if peer_username else "") or peer_phone or f"Telegram User {peer_id}"
+                access_hash = getattr(ent, "access_hash", None)
+
+                msgs = await client.get_messages(ent, limit=per_dialog)
+                for m in reversed(msgs):
+                    if m is None:
+                        continue
+                    msg_id = getattr(m, "id", None)
+                    is_out = bool(getattr(m, "out", False))
+                    text_val = str(getattr(m, "message", "") or "").strip()
+                    media_obj = getattr(m, "media", None)
+                    attachment_info: Optional[Dict[str, Any]] = None
+
+                    if media_obj is not None:
+                        cls_name = type(media_obj).__name__
+                        att_type = "document"
+                        mime = "application/octet-stream"
+                        fname = ""
+                        dur_sec = 0
+                        too_big = False
+
+                        if "Photo" in cls_name:
+                            att_type = "photo"
+                            mime = "image/jpeg"
+                            fname = f"telegram_photo_{msg_id or int(time.time())}.jpg"
+                        elif "Document" in cls_name and getattr(media_obj, "document", None) is not None:
+                            doc = media_obj.document
+                            mime = str(getattr(doc, "mime_type", "") or "application/octet-stream").split(";")[0].strip().lower()
+                            doc_size = int(getattr(doc, "size", 0) or 0)
+                            if doc_size > max_bytes:
+                                too_big = True
+                            attrs = list(getattr(doc, "attributes", None) or [])
+                            is_sticker = any("Sticker" in type(a).__name__ for a in attrs)
+                            is_anim = any("Animated" in type(a).__name__ for a in attrs)
+                            audio_attr = next((a for a in attrs if "Audio" in type(a).__name__), None)
+                            video_attr = next((a for a in attrs if "Video" in type(a).__name__), None)
+                            file_attr = next((a for a in attrs if getattr(a, "file_name", None)), None)
+                            fname = str(getattr(file_attr, "file_name", "") or "").strip()
+
+                            if is_sticker:
+                                att_type = "sticker"
+                                if not fname:
+                                    fname = f"sticker_{msg_id}.{'webm' if 'webm' in mime else 'webp'}"
+                            elif is_anim or mime == "image/gif":
+                                att_type = "gif"
+                                if not fname:
+                                    fname = f"animation_{msg_id}.{'gif' if 'gif' in mime else 'mp4'}"
+                            elif audio_attr is not None:
+                                is_voice = bool(getattr(audio_attr, "voice", False))
+                                att_type = "voice" if is_voice else "audio"
+                                dur_sec = max(1, int(round(float(getattr(audio_attr, "duration", 0) or 0))))
+                                if not fname:
+                                    fname = f"voice_{msg_id}.ogg" if is_voice else (str(getattr(audio_attr, "title", "") or "") or f"audio_{msg_id}.mp3")
+                            elif video_attr is not None or mime.startswith("video/"):
+                                att_type = "video"
+                                if video_attr is not None:
+                                    dur_sec = max(0, int(round(float(getattr(video_attr, "duration", 0) or 0))))
+                                if not fname:
+                                    fname = f"video_{msg_id}.mp4"
+                            elif mime.startswith("image/"):
+                                att_type = "photo"
+                                if not fname:
+                                    fname = f"image_{msg_id}.{safe_ext(mime, fname) or 'jpg'}"
+                            elif mime.startswith("audio/"):
+                                att_type = "audio"
+                                if not fname:
+                                    fname = f"audio_{msg_id}.{safe_ext(mime, fname) or 'mp3'}"
+                            else:
+                                att_type = "document"
+                                if not fname:
+                                    fname = f"document_{msg_id}"
+                        else:
+                            if not text_val:
+                                if "Geo" in cls_name:
+                                    text_val = "[Location]"
+                                elif "Contact" in cls_name:
+                                    text_val = "[Contact Card]"
+                                elif "Poll" in cls_name:
+                                    text_val = "[Poll]"
+                                else:
+                                    text_val = "[Media Attachment]"
+
+                        if not text_val:
+                            label_map = {
+                                "photo": "[Photo]",
+                                "video": "[Video]",
+                                "audio": f"[Audio: {fname}]" if fname else "[Audio]",
+                                "voice": "[Voice Note]",
+                                "gif": "[GIF]",
+                                "sticker": "[Sticker]",
+                                "document": f"[Document: {fname}]" if fname else "[Document]",
+                            }
+                            text_val = label_map.get(att_type, "[Media Attachment]")
+
+                        ext = safe_ext(mime, fname)
+                        if (
+                            download_media
+                            and not too_big
+                            and ext
+                            and not fname.lower().endswith(blocked_exts)
+                            and ("Photo" in cls_name or "Document" in cls_name)
+                        ):
+                            try:
+                                # Deterministic ID per message so repeated polls reuse the same file instead of duplicating disk usage
+                                stable_hex = _hashlib.sha256(f"tl:{peer_id}:{msg_id}:{fname}".encode("utf-8")).hexdigest()[:32]
+                                out_name = f"{stable_hex}.{ext}"
+                                out_path = os.path.join(media_dir, out_name)
+                                if not os.path.isfile(out_path):
+                                    saved_path = await client.download_media(m, file=out_path)
+                                    if not saved_path or not os.path.isfile(out_path):
+                                        if os.path.isfile(out_path):
+                                            os.remove(out_path)
+                                if os.path.isfile(out_path):
+                                    fsize = os.path.getsize(out_path)
+                                    if 0 < fsize <= max_bytes:
+                                        attachment_info = {
+                                            "type": att_type,
+                                            "name": fname or out_name,
+                                            "size": fmt_size(fsize),
+                                            "url": f"/api/media/{out_name}",
+                                            "mimeType": mime if "/" in mime else "application/octet-stream",
+                                        }
+                                        if dur_sec > 0:
+                                            attachment_info["durationSec"] = dur_sec
+                                    else:
+                                        os.remove(out_path)
+                            except Exception:
+                                pass
+
+                    if not text_val and attachment_info is None:
+                        continue
+
+                    msg_date = getattr(m, "date", None)
+                    ts_iso = msg_date.isoformat() if msg_date is not None and hasattr(msg_date, "isoformat") else ""
+                    items.append(
+                        {
+                            "messageId": str(msg_id or ""),
+                            "peerId": peer_id,
+                            "peerUsername": peer_username,
+                            "peerPhone": peer_phone,
+                            "peerAccessHash": str(access_hash) if access_hash is not None else "",
+                            "peerName": peer_name,
+                            "outgoing": is_out,
+                            "text": text_val,
+                            "timestamp": ts_iso,
+                            "attachment": attachment_info,
+                        }
+                    )
+
+            return {"success": True, "messages": items}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         finally:

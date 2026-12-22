@@ -898,7 +898,61 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
   const isVideoMedia = (url?: string, mimeType?: string): boolean => {
     const m = String(mimeType || '').toLowerCase();
     const u = String(url || '').toLowerCase();
+    if (m.startsWith('audio/') || /^data:audio\//.test(u) || /\.(weba|ogg|oga|opus|mp3|wav|m4a|aac|flac)(\?|#|$)/.test(u)) {
+      return false;
+    }
     return m.startsWith('video/') || /^data:video\//.test(u) || /\.(mp4|webm|mov|m4v|3gp|ogv)(\?|#|$)/.test(u);
+  };
+
+  const uploadMediaToServer = async (
+    dataUrl: string,
+    meta: {
+      name: string;
+      type: 'photo' | 'video' | 'audio' | 'voice' | 'gif' | 'sticker' | 'document';
+      mimeType?: string;
+      durationSec?: number;
+      fallbackSize?: string;
+    }
+  ): Promise<{ url: string; mimeType?: string; size?: string; error?: string }> => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) {
+        headers['Authorization'] = `Bearer ${authToken}`;
+      }
+      const res = await fetch('/api/media/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers,
+        body: JSON.stringify({
+          dataUrl,
+          name: meta.name,
+          type: meta.type,
+          mimeType: meta.mimeType,
+          durationSec: meta.durationSec,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && typeof data?.url === 'string') {
+        return {
+          url: data.url,
+          mimeType: data.mimeType || meta.mimeType,
+          size: data.size || meta.fallbackSize,
+        };
+      }
+      return {
+        url: dataUrl,
+        mimeType: meta.mimeType,
+        size: meta.fallbackSize,
+        error: data?.error || `Media upload failed (HTTP ${res.status}).`,
+      };
+    } catch (err: any) {
+      return {
+        url: dataUrl,
+        mimeType: meta.mimeType,
+        size: meta.fallbackSize,
+        error: err?.message || 'Network error uploading media.',
+      };
+    }
   };
 
   const threadPhotos = currentMessages
@@ -1296,14 +1350,40 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : undefined;
+      if (!dataUrl) return;
+      // Show immediate preview, then swap to durable /api/media/... URL so it persists across reloads & real-time SSE
+      const tempMime = mime || undefined;
       setPendingAttachment({
         type,
         name: file.name,
         size: sizeStr,
-        url: typeof reader.result === 'string' ? reader.result : undefined,
-        ...(mime ? { mimeType: mime } : {}),
+        url: dataUrl,
+        ...(tempMime ? { mimeType: tempMime } : {}),
       });
+      const uploaded = await uploadMediaToServer(dataUrl, {
+        name: file.name,
+        type,
+        mimeType: tempMime,
+        fallbackSize: sizeStr,
+      });
+      if (uploaded.error) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: `Upload warning: ${uploaded.error}`,
+        });
+      }
+      setPendingAttachment((cur) =>
+        cur && cur.name === file.name && cur.url === dataUrl
+          ? {
+              ...cur,
+              url: uploaded.url,
+              size: uploaded.size || cur.size,
+              ...(uploaded.mimeType ? { mimeType: uploaded.mimeType } : {}),
+            }
+          : cur
+      );
     };
     reader.readAsDataURL(file);
     setAttachMenuOpen(false);
@@ -1317,41 +1397,57 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     const replySnapshot = replyingTo || undefined;
     const recorder = mediaRecorderRef.current;
 
-    const finalizeSend = (audioUrl?: string, mimeLabel = 'webm') => {
+    const finalizeSend = async (audioDataUrl?: string, mimeLabel = 'weba', voiceMime = 'audio/webm') => {
       stopVoiceTracks();
       setIsRecordingVoice(false);
       setVoiceSeconds(0);
       setReplyingTo(null);
-      if (!audioUrl) {
+      if (!audioDataUrl) {
         setSendFeedbackBanner({
           type: 'error',
           text: 'Voice recording was empty. Please try holding the mic a little longer.',
         });
         return;
       }
+      const cleanMime = voiceMime.split(';')[0].trim().toLowerCase() || 'audio/webm';
+      const voiceName = `voice-${Date.now()}.${mimeLabel}`;
+      const uploaded = await uploadMediaToServer(audioDataUrl, {
+        name: voiceName,
+        type: 'voice',
+        mimeType: cleanMime,
+        durationSec: duration,
+      });
+      if (uploaded.error) {
+        setSendFeedbackBanner({
+          type: 'error',
+          text: `Voice upload warning: ${uploaded.error}`,
+        });
+      }
       void onSendMessage(targetContactId, '', {
         replyTo: replySnapshot,
         attachment: {
           type: 'voice',
-          name: `voice-${Date.now()}.${mimeLabel}`,
+          name: voiceName,
           durationSec: duration,
-          url: audioUrl,
+          url: uploaded.url,
+          size: uploaded.size,
+          mimeType: uploaded.mimeType || cleanMime,
         },
       });
     };
 
     if (!recorder || recorder.state === 'inactive') {
-      finalizeSend(undefined);
+      void finalizeSend(undefined);
       return;
     }
 
     recorder.onstop = () => {
       const mime = recorder.mimeType || 'audio/webm';
-      const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
+      const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'weba';
       const blob = new Blob(voiceChunksRef.current, { type: mime });
       voiceChunksRef.current = [];
       if (blob.size === 0) {
-        finalizeSend(undefined, ext);
+        void finalizeSend(undefined, ext, mime);
         return;
       }
       if (blob.size > 8 * 1024 * 1024) {
@@ -1363,14 +1459,14 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
       }
       const reader = new FileReader();
       reader.onload = () => {
-        finalizeSend(typeof reader.result === 'string' ? reader.result : undefined, ext);
+        void finalizeSend(typeof reader.result === 'string' ? reader.result : undefined, ext, mime);
       };
       reader.readAsDataURL(blob);
     };
     try {
       recorder.stop();
     } catch {
-      finalizeSend(undefined);
+      void finalizeSend(undefined);
     }
   };
 
@@ -2447,13 +2543,13 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     'telegram',
                     'whatsapp',
                     'viber',
+                    'instagram',
+                    'messenger',
+                    'tiktok',
+                    'snapchat',
                     'textnow',
                     'google_voice',
                     'sms',
-                    'messenger',
-                    'instagram',
-                    'tiktok',
-                    'snapchat',
                   ] as MessagingPlatform[]
                 ).map((plat) => {
                   const info = channelsStatus.channels[plat];
@@ -3617,6 +3713,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                             muted
                                             playsInline
                                             controls
+                                            preload="metadata"
                                             className="max-h-60 rounded-xl bg-black"
                                           />
                                         ) : (
@@ -3665,7 +3762,9 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                             loop
                                             muted
                                             playsInline
-                                            className="w-32 h-32 object-contain"
+                                            controls
+                                            preload="metadata"
+                                            className="w-36 h-36 object-contain rounded-lg"
                                           />
                                         ) : (
                                           <img
@@ -3690,10 +3789,18 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                         <>
                                           <video
                                             controls
+                                            playsInline
                                             preload="metadata"
-                                            src={attUrl}
                                             className="max-h-64 w-full rounded-xl bg-black"
-                                          />
+                                          >
+                                            <source
+                                              src={attUrl}
+                                              type={msg.attachment.mimeType || undefined}
+                                            />
+                                            <a href={attUrl} download={msg.attachment.name}>
+                                              Download video
+                                            </a>
+                                          </video>
                                           <div className="flex items-center justify-between gap-2 px-2 pb-1 text-[10px] opacity-80">
                                             <span className="truncate flex items-center gap-1">
                                               <Film className="w-3 h-3 text-[#3390EC] shrink-0" />
@@ -3745,7 +3852,10 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                         )}
                                       </div>
                                       {attUrl && (
-                                        <audio controls preload="metadata" src={attUrl} className="h-8 w-full max-w-[270px]" />
+                                        <audio controls preload="metadata" className="h-9 w-full max-w-[270px]">
+                                          <source src={attUrl} type={msg.attachment.mimeType || undefined} />
+                                          <a href={attUrl} download={msg.attachment.name}>Download audio</a>
+                                        </audio>
                                       )}
                                     </div>
                                   )}
@@ -3777,9 +3887,11 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                         <audio
                                           controls
                                           preload="metadata"
-                                          src={attUrl}
-                                          className="h-8 w-full max-w-[260px]"
-                                        />
+                                          className="h-9 w-full max-w-[260px]"
+                                        >
+                                          <source src={attUrl} type={msg.attachment.mimeType || undefined} />
+                                          <a href={attUrl} download={msg.attachment.name}>Download voice note</a>
+                                        </audio>
                                         <div className="text-[10px] opacity-75 tabular-nums">
                                           {Math.floor((msg.attachment.durationSec || 1) / 60)}:
                                           {String((msg.attachment.durationSec || 1) % 60).padStart(2, '0')} · Voice Note
@@ -3832,14 +3944,14 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                               if (fallbackKind === 'video') {
                                 return (
                                   <div className="mb-1.5 rounded-xl overflow-hidden bg-black/5 dark:bg-black/25">
-                                    <video controls preload="metadata" src={msg.mediaUrl} className="max-h-64 w-full rounded-xl bg-black" />
+                                    <video controls playsInline preload="metadata" src={msg.mediaUrl} className="max-h-64 w-full rounded-xl bg-black" />
                                   </div>
                                 );
                               }
                               if (fallbackKind === 'audio') {
                                 return (
                                   <div className="mb-1.5 p-2 rounded-xl bg-black/5 dark:bg-white/10 min-w-[220px]">
-                                    <audio controls preload="metadata" src={msg.mediaUrl} className="h-8 w-full max-w-[260px]" />
+                                    <audio controls preload="metadata" src={msg.mediaUrl} className="h-9 w-full max-w-[260px]" />
                                   </div>
                                 );
                               }
@@ -3906,7 +4018,13 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                   }
                                   className="text-[13px] leading-relaxed whitespace-pre-wrap break-words flow-root"
                                 >
-                                  {rawBubbleText.trim() ? (
+                                  {rawBubbleText.trim() &&
+                                  !(
+                                    (msg.attachment?.url || msg.mediaUrl) &&
+                                    /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document|Media Attachment)\b[^\]]*\]$/i.test(
+                                      rawBubbleText.trim()
+                                    )
+                                  ) ? (
                                     renderFormattedText(rawBubbleText)
                                   ) : !msg.attachment && !msg.mediaUrl ? (
                                     <span className="italic opacity-75">[Message received]</span>

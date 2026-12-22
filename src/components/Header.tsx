@@ -20,6 +20,7 @@ import {
   User,
   LogOut,
   Trash2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { UserAccount, UserRole, GoogleContactsSync, TelegramBotConfig } from '../types';
 import { translations, SupportedLanguage } from '../translations';
@@ -53,6 +54,7 @@ interface HeaderProps {
   onGoogleSignIn?: () => void;
   onGoogleSignOut?: () => void;
   onClearCache?: () => Promise<void> | void;
+  onOpenAppearance?: () => void;
   onRefreshApp?: () => Promise<void> | void;
   isRefreshingApp?: boolean;
   notificationBell?: React.ReactNode;
@@ -81,6 +83,7 @@ export const Header: React.FC<HeaderProps> = ({
   onGoogleSignIn,
   onGoogleSignOut,
   onClearCache,
+  onOpenAppearance,
   onRefreshApp,
   isRefreshingApp = false,
   notificationBell,
@@ -135,22 +138,22 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="sticky top-0 z-40 w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-2.5 transition-colors">
       <div className="flex items-center justify-between gap-3">
         {/* Left: Brand & Gateway Badge */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-sky-500 text-white font-bold shadow-sm shadow-sky-500/20">
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-sky-500 text-white font-bold shadow-sm shadow-sky-500/20 shrink-0">
               <Send className="w-5 h-5 -rotate-12 translate-x-0.5" />
             </div>
-            <div>
+            <div className="whitespace-nowrap">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-base tracking-tight text-neutral-900 dark:text-white">
-                  TelePulse
+                <span className="font-semibold text-base tracking-tight text-neutral-900 dark:text-white whitespace-nowrap">
+                  Telepluse CRM
                 </span>
-                <span className="text-xs uppercase tracking-wider text-sky-600 dark:text-sky-400 font-medium">
-                  Enterprise
+                <span className="text-xs uppercase tracking-wider text-sky-600 dark:text-sky-400 font-medium whitespace-nowrap">
+                  Omnichannel
                 </span>
               </div>
-              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
                 <span>Port {currentUser.assignedPort} Gateway</span>
                 <span aria-hidden="true">·</span>
                 <span>WP Bridge Active</span>
@@ -295,6 +298,19 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Universal Notification Center Button */}
           {notificationBell}
+
+          {/* Custom Themes, Toggles, Tones, Sizing & Auto Cache Modal */}
+          {onOpenAppearance && (
+            <button
+              type="button"
+              onClick={onOpenAppearance}
+              title="Customize themes, toggles, tones, sizing & auto cache clear"
+              className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-sky-500" />
+              <span className="hidden lg:inline">Customize</span>
+            </button>
+          )}
 
           {/* Theme Toggle */}
           <button

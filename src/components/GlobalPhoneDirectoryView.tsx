@@ -52,6 +52,7 @@ import * as XLSX from 'xlsx';
 import { Contact, MessagingPlatform, UserAccount } from '../types';
 import { exportToCSV } from '../services/telegramService';
 import { getOperationalAccess } from '../utils/rbac';
+import { BatchSizeSelector } from './BatchSizeSelector';
 
 type DirectorySubView =
   | 'dashboard'
@@ -317,6 +318,7 @@ export const GlobalPhoneDirectoryView: React.FC<GlobalPhoneDirectoryViewProps> =
   const [records, setRecords] = useState<DirectoryRecord[]>([]);
   const [recordsTotal, setRecordsTotal] = useState(0);
   const [recordsPage, setRecordsPage] = useState(1);
+  const [batchSize, setBatchSize] = useState(50);
   const [locations, setLocations] = useState<DirectoryLocationTarget[]>([]);
   const [history, setHistory] = useState<DirectoryCollectionRun[]>([]);
   const [loadingOverview, setLoadingOverview] = useState(false);
@@ -432,7 +434,7 @@ export const GlobalPhoneDirectoryView: React.FC<GlobalPhoneDirectoryViewProps> =
         const page = opts?.page ?? recordsPage;
         const params = new URLSearchParams();
         params.set('page', String(page));
-        params.set('limit', '50');
+        params.set('limit', String(batchSize));
         if (view === 'business') params.set('directoryType', 'business');
         if (view === 'personal' || view === 'consent') params.set('directoryType', 'personal');
         if (view === 'duplicates') params.set('duplicateOnly', 'true');
@@ -455,7 +457,7 @@ export const GlobalPhoneDirectoryView: React.FC<GlobalPhoneDirectoryViewProps> =
         setLoadingRecords(false);
       }
     },
-    [activeView, apiFetch, filterCategory, filterCity, filterCountry, filterHasPhone, filterQ, filterSource, filterVerification, recordsPage]
+    [activeView, apiFetch, batchSize, filterCategory, filterCity, filterCountry, filterHasPhone, filterQ, filterSource, filterVerification, recordsPage]
   );
 
   const loadLocations = useCallback(async () => {
@@ -1148,6 +1150,15 @@ export const GlobalPhoneDirectoryView: React.FC<GlobalPhoneDirectoryViewProps> =
             />
             Phone numbers only
           </label>
+          <BatchSizeSelector
+            value={batchSize}
+            onChange={(next) => {
+              setBatchSize(next);
+              setRecordsPage(1);
+            }}
+            label="Batch"
+            compact
+          />
           <span className="text-[11px] text-neutral-500 font-mono">{recordsTotal} record(s)</span>
         </div>
 

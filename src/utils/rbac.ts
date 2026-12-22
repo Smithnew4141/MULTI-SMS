@@ -12,13 +12,13 @@ export const ALL_ASSIGNABLE_PLATFORMS: readonly MessagingPlatform[] = [
   'telegram',
   'whatsapp',
   'viber',
+  'instagram',
+  'messenger',
+  'tiktok',
+  'snapchat',
   'textnow',
   'google_voice',
   'sms',
-  'messenger',
-  'instagram',
-  'tiktok',
-  'snapchat',
 ] as const;
 
 export const DEFAULT_EDITOR_ASSIGNED_PLATFORMS: MessagingPlatform[] = [

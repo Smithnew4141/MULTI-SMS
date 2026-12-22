@@ -40,6 +40,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import { GlobalPhoneDirectoryView } from './GlobalPhoneDirectoryView';
+import { BatchSizeSelector } from './BatchSizeSelector';
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleAuthProvider } from '../lib/firebase';
 import {
@@ -116,13 +117,13 @@ const ALL_PLATFORMS: MessagingPlatform[] = [
   'telegram',
   'whatsapp',
   'viber',
+  'instagram',
+  'messenger',
+  'tiktok',
+  'snapchat',
   'textnow',
   'google_voice',
   'sms',
-  'messenger',
-  'instagram',
-  'tiktok',
-  'snapchat',
 ];
 
 const ORGANIZED_PLATFORM_SEQUENCE: Array<{
@@ -335,6 +336,8 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
   const [mapsPlatformFilter, setMapsPlatformFilter] = useState<'all' | ExtractorPlatformCategory>('all');
   const [mapsDisplayMode, setMapsDisplayMode] = useState<'categorized' | 'flat'>('categorized');
   const [mapsCheckTelegram, setMapsCheckTelegram] = useState<boolean>(canUseTelegram);
+  const [mapsDeepSearch, setMapsDeepSearch] = useState<boolean>(true);
+  const [filterBatchSize, setFilterBatchSize] = useState<number>(100);
 
   React.useEffect(() => {
     if (!canUseTelegram && (viewTab === 'phone_checker' || viewTab === 'channel_scraper')) {
@@ -1452,7 +1455,26 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
       telegram_username: r.telegramUsername || '',
       country: r.countryCode,
     }));
-    exportToCSV(exportData, `TelePulse_Telegram_Filter_${Date.now()}.csv`);
+    exportToCSV(exportData, `Telepluse_Telegram_Filter_${Date.now()}.csv`);
+  };
+
+  const handleExportOptInCSV = () => {
+    const pool = selectedFormattedNumbers.length > 0
+      ? results.filter((r) => selectedFormattedNumbers.includes(r.formattedNumber))
+      : results.filter((r) => r.isValid);
+    const today = new Date().toISOString().slice(0, 10);
+    const exportData = pool.map((r) => ({
+      phone_number: r.formattedNumber.startsWith('+') ? r.formattedNumber : `+${r.formattedNumber.replace(/^\D+/, '')}`,
+      telegram_username: r.telegramUsername ? `@${r.telegramUsername.replace(/^@+/, '')}` : '',
+      telegram_uid: r.telegramUid || '',
+      country: r.countryCode || '',
+      activity_status: r.hasTelegram ? r.status : r.isValid ? 'unverified' : 'invalid',
+      opt_in_status: 'explicit_opt_in',
+      opt_in_date: today,
+      opt_in_source: 'Telepluse CRM Telegram Filtering',
+    }));
+    if (exportData.length === 0) return;
+    exportToCSV(exportData, `Telepluse_Telegram_OptIn_${Date.now()}.csv`);
   };
 
   const handleAddVerifiedToCRM = () => {
@@ -2059,7 +2081,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                 }`}
               >
                 <Phone className="w-3.5 h-3.5 shrink-0" />
-                <span>Phone Filter &amp; Telegram Checker</span>
+                <span>Telegram Filtering</span>
               </button>
               <button
                 type="button"
@@ -3297,6 +3319,21 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   />
                   <span>Extract published emails &amp; social platform contacts (TG/WA/VB/IG/FB/TT/SC) from websites</span>
                 </label>
+                <label className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mapsDeepSearch}
+                    onChange={(e) => {
+                      setMapsDeepSearch(e.target.checked);
+                      if (e.target.checked) {
+                        setMapsWorldwideSweep(true);
+                        setMapsScrapeWebsites(true);
+                      }
+                    }}
+                    className="rounded border-sky-400 text-sky-600"
+                  />
+                  <span>Deep Search (expand categories &amp; cross-check all platforms)</span>
+                </label>
                 {canUseTelegram && (
                   <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
                     <input
@@ -3308,6 +3345,15 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                     <span>Verify Telegram accounts via active MTProto</span>
                   </label>
                 )}
+                <BatchSizeSelector
+                  value={filterBatchSize}
+                  onChange={(sz) => {
+                    setFilterBatchSize(sz);
+                    setMapsMaxResults(Math.min(5000, sz));
+                  }}
+                  label="Batch"
+                  compact
+                />
               </div>
 
               <button
@@ -3500,6 +3546,27 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                         <span>Send Selected to Broadcast</span>
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedMapsIds.length > 0) {
+                          const removeSet = new Set(selectedMapsIds);
+                          setMapsContacts((prev) => prev.filter((c) => !removeSet.has(c.id)));
+                          setSelectedMapsIds([]);
+                        } else {
+                          setMapsContacts([]);
+                          setSelectedMapsIds([]);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-900/50 text-red-700 dark:text-red-300 text-xs font-semibold"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {selectedMapsIds.length > 0
+                          ? `Delete Selected (${selectedMapsIds.length})`
+                          : 'Delete All'}
+                      </span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -3904,10 +3971,10 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   </button>
                   <label className="cursor-pointer text-[11px] text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white flex items-center gap-1">
                     <Upload className="w-3 h-3" />
-                    <span>Import CSV/Excel</span>
+                    <span>Import TXT/CSV/Excel</span>
                     <input
                       type="file"
-                      accept=".csv,.xlsx,.xls"
+                      accept=".txt,.csv,.xlsx,.xls"
                       onChange={handleFileUpload}
                       className="hidden"
                     />
@@ -3919,21 +3986,29 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                 <div className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300">
                   <Globe className="w-3.5 h-3.5 text-sky-500" />
                   <span className="font-medium">
-                    Default Country Dial Code (for local numbers without +):
+                    Default Country Dial Code (International format +):
                   </span>
                 </div>
-                <select
-                  value={defaultCountryCode}
-                  onChange={(e) => handleCountryCodeChange(e.target.value)}
-                  className="px-2.5 py-1 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white font-mono"
-                >
-                  <option value="">International Only (+ / 00 required)</option>
-                  {COUNTRY_DIAL_CODES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <BatchSizeSelector
+                    value={filterBatchSize}
+                    onChange={setFilterBatchSize}
+                    label="Batch"
+                    compact
+                  />
+                  <select
+                    value={defaultCountryCode}
+                    onChange={(e) => handleCountryCodeChange(e.target.value)}
+                    className="px-2.5 py-1 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white font-mono"
+                  >
+                    <option value="">International Only (+ / 00 required)</option>
+                    {COUNTRY_DIAL_CODES.map((c) => (
+                      <option key={c.code} value={c.code}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <textarea
@@ -4117,6 +4192,14 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                       <span>CSV File</span>
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleExportOptInCSV}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-xs font-semibold rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 transition-colors"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>Auto-Convert &amp; Export Opt-In CSV</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -4226,6 +4309,62 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                       </span>
                     </button>
                   )}
+                  {onSendContactsToBroadcast && (
+                    <button
+                      type="button"
+                      disabled={selectedFormattedNumbers.length === 0 && filteredResults.filter((r) => r.isValid).length === 0}
+                      onClick={() => {
+                        const pool =
+                          selectedFormattedNumbers.length > 0
+                            ? results.filter((r) => selectedFormattedNumbers.includes(r.formattedNumber))
+                            : filteredResults.filter((r) => r.isValid);
+                        const today = new Date().toISOString().slice(0, 10);
+                        onSendContactsToBroadcast({
+                          preferredPlatform: 'telegram',
+                          sourceLabel: 'Telegram Filtering',
+                          contacts: pool.map((r) => ({
+                            name: r.profileName || (r.telegramUsername ? `@${r.telegramUsername}` : `Lead ${r.formattedNumber.slice(-4)}`),
+                            phoneNumber: r.formattedNumber,
+                            telegramUsername: r.telegramUsername,
+                            telegramUid: r.telegramUid,
+                            hasTelegram: r.hasTelegram,
+                            telegramStatus: r.status === 'active' ? 'active' : 'inactive',
+                            optInStatus: 'explicit_opt_in',
+                            optInDate: today,
+                            optInSource: 'Telegram Filtering',
+                            stage: 'lead',
+                          })),
+                        });
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>
+                        Broadcast ({selectedFormattedNumbers.length > 0 ? selectedFormattedNumbers.length : filteredResults.filter((r) => r.isValid).length})
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedFormattedNumbers.length > 0) {
+                        const delSet = new Set(selectedFormattedNumbers);
+                        setResults((prev) => prev.filter((r) => !delSet.has(r.formattedNumber)));
+                        setSelectedFormattedNumbers([]);
+                      } else {
+                        setResults([]);
+                        setSelectedFormattedNumbers([]);
+                      }
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedFormattedNumbers.length > 0
+                        ? `Delete Selected (${selectedFormattedNumbers.length})`
+                        : 'Delete All'}
+                    </span>
+                  </button>
                   <button
                     onClick={handleCopyNumbers}
                     className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300"
@@ -4287,6 +4426,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                       <th className="py-2.5 px-3">Telegram Status</th>
                       <th className="py-2.5 px-3">Telegram UID / Handle</th>
                       <th className="py-2.5 px-3">Gateway Source</th>
+                      <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/60 font-normal">
@@ -4377,6 +4517,37 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                         <td className="py-2.5 px-3 text-neutral-400 text-[11px]">
                           {r.verificationSource}
                         </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            {onStartChatAndNavigate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onStartChatAndNavigate({
+                                    target: r.telegramUsername ? `@${r.telegramUsername.replace(/^@+/, '')}` : r.formattedNumber,
+                                    name: r.profileName || r.formattedNumber,
+                                    platform: 'telegram',
+                                  })
+                                }
+                                title="Open Live Chat"
+                                className="p-1.5 rounded hover:bg-neutral-200 dark:hover:bg-neutral-800 text-sky-500"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResults((prev) => prev.filter((item) => item.formattedNumber !== r.formattedNumber));
+                                setSelectedFormattedNumbers((prev) => prev.filter((n) => n !== r.formattedNumber));
+                              }}
+                              title="Delete row"
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -4422,15 +4593,23 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleLoadJoinedDialogs}
-                  disabled={isLoadingDialogs}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDialogs ? 'animate-spin' : ''}`} />
-                  <span>{isLoadingDialogs ? 'Loading Chats...' : 'Load Joined Channels & Groups'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <BatchSizeSelector
+                    value={filterBatchSize}
+                    onChange={setFilterBatchSize}
+                    label="Batch"
+                    compact
+                  />
+                  <button
+                    type="button"
+                    onClick={handleLoadJoinedDialogs}
+                    disabled={isLoadingDialogs}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/60 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDialogs ? 'animate-spin' : ''}`} />
+                    <span>{isLoadingDialogs ? 'Loading Chats...' : 'Load Joined Channels & Groups'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
@@ -5068,6 +5247,31 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   />
                   <button
                     type="button"
+                    onClick={() => {
+                      if (selectedScrapedUids.length > 0) {
+                        const delSet = new Set(selectedScrapedUids);
+                        setScrapeResponse((prev) =>
+                          prev
+                            ? { ...prev, members: prev.members.filter((m) => !delSet.has(m.telegramUid)) }
+                            : prev
+                        );
+                        setSelectedScrapedUids([]);
+                      } else {
+                        setScrapeResponse((prev) => (prev ? { ...prev, members: [] } : prev));
+                        setSelectedScrapedUids([]);
+                      }
+                    }}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedScrapedUids.length > 0
+                        ? `Delete Selected (${selectedScrapedUids.length})`
+                        : 'Delete All'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleCopyScrapedHandles}
                     className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0"
                   >
@@ -5206,17 +5410,55 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDmTargetMember(m);
-                              setDmFeedback(null);
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40"
-                          >
-                            <Send className="w-3 h-3" />
-                            <span>DM</span>
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            {onStartChatAndNavigate && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onStartChatAndNavigate({
+                                    target:
+                                      m.hasPhone && m.phoneNumber
+                                        ? m.phoneNumber
+                                        : m.telegramUsername
+                                        ? `@${m.telegramUsername.replace(/^@+/, '')}`
+                                        : m.telegramUid,
+                                    name: m.fullName,
+                                    platform: 'telegram',
+                                  })
+                                }
+                                title="Open Live Chat"
+                                className="p-1.5 rounded hover:bg-neutral-200 dark:hover:bg-neutral-800 text-sky-500"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDmTargetMember(m);
+                                setDmFeedback(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                            >
+                              <Send className="w-3 h-3" />
+                              <span>DM</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScrapeResponse((prev) =>
+                                  prev
+                                    ? { ...prev, members: prev.members.filter((item) => item.telegramUid !== m.telegramUid) }
+                                    : prev
+                                );
+                                setSelectedScrapedUids((prev) => prev.filter((id) => id !== m.telegramUid));
+                              }}
+                              title="Delete member"
+                              className="p-1.5 rounded hover:bg-rose-500/10 text-rose-500"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}

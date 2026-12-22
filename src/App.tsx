@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { GripVertical, Maximize2, Minimize2, RotateCcw, BellRing, X, AlertTriangle } from 'lucide-react';
+import { GripVertical, Maximize2, Minimize2, RotateCcw, BellRing, X, AlertTriangle, Move } from 'lucide-react';
 import { Header } from './components/Header';
 import { Sidebar, TabId } from './components/Sidebar';
 import { DashboardOverview } from './components/DashboardOverview';
@@ -35,6 +35,24 @@ import {
 import { AuditLogsView } from './components/AuditLogsView';
 import { LandingPage } from './components/LandingPage';
 import { NotificationBell } from './components/NotificationBell';
+import { AppearanceSettingsModal } from './components/AppearanceSettingsModal';
+import {
+  AppearancePreferences,
+  AutoCachePreferences,
+  applyAppearancePreferences,
+  getAppearancePreferences,
+  getAutoCachePreferences,
+  saveAutoCachePreferences,
+} from './services/preferencesService';
+import {
+  DEFAULT_WORKSPACE_MARGINS,
+  WorkspaceFrameMargins,
+  getWorkspaceMargins,
+  loadAllSectionLayouts,
+  resetAllSectionLayouts,
+  saveSectionLayout,
+  saveWorkspaceMargins,
+} from './services/layoutService';
 import { storageService } from './services/storageService';
 import { getSavedDefaultCountryCode } from './services/telegramService';
 import { applySiteLanguage, stopSiteTranslator } from './services/siteTranslator';
@@ -435,7 +453,9 @@ export default function App() {
       return 100;
     }
   });
-  const [activeDragHandle, setActiveDragHandle] = useState<'sidebar' | 'module' | null>(null);
+  const [activeDragHandle, setActiveDragHandle] = useState<'sidebar' | 'module' | 'ws_left' | 'ws_right' | 'ws_top' | 'ws_bottom' | null>(null);
+  const [workspaceMargins, setWorkspaceMargins] = useState<WorkspaceFrameMargins>(() => getWorkspaceMargins());
+  const [layoutEditMode, setLayoutEditMode] = useState<boolean>(false);
   const mainContentRef = useRef<HTMLElement>(null);
 
   // Users, Per-Tab Server Session & Strict RBAC
@@ -452,13 +472,10 @@ export default function App() {
   });
   const authTokenRef = useRef<string | null>(null);
   authTokenRef.current = authToken;
-  const [sessionChecking, setSessionChecking] = useState<boolean>(() => {
-    try {
-      return typeof window !== 'undefined' && Boolean(window.sessionStorage.getItem(SESSION_TOKEN_KEY));
-    } catch {
-      return false;
-    }
-  });
+  const [sessionChecking, setSessionChecking] = useState<boolean>(true);
+  const [showAppearanceModal, setShowAppearanceModal] = useState<boolean>(false);
+  const [appearance, setAppearance] = useState<AppearancePreferences>(() => getAppearancePreferences());
+  const [autoCache, setAutoCache] = useState<AutoCachePreferences>(() => getAutoCachePreferences());
   const [isAdminLoginRoute, setIsAdminLoginRoute] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isAdminLoginPath(window.location.pathname) : false
   );
@@ -720,37 +737,42 @@ export default function App() {
     try {
       savedToken = window.sessionStorage.getItem(SESSION_TOKEN_KEY);
     } catch {}
-    if (!savedToken) {
-      setSessionChecking(false);
-    } else {
-      fetch('/api/auth/me', {
-        headers: { Authorization: `Bearer ${savedToken}` },
+    // Always query /api/auth/me with HttpOnly cookie credentials so sessions persist across reloads/restarts
+    fetch('/api/auth/me', {
+      credentials: 'include',
+      headers: savedToken ? { Authorization: `Bearer ${savedToken}` } : undefined,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active) return;
+        if (data?.success && data?.user) {
+          applyAuthenticatedSession(data.user, data.token || savedToken || '', true);
+        } else {
+          try {
+            window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+          } catch {}
+          try {
+            (window as any).__telepluseAuthToken = '';
+          } catch {}
+          authTokenRef.current = null;
+          setAuthToken(null);
+          setAuthenticatedUser(null);
+          setIsLoggedIn(false);
+        }
       })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!active) return;
-          if (data?.success && data?.user) {
-            applyAuthenticatedSession(data.user, savedToken!, true);
-          } else {
-            try {
-              window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
-            } catch {}
-            authTokenRef.current = null;
-            setAuthToken(null);
-            setAuthenticatedUser(null);
-            setIsLoggedIn(false);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (active) setSessionChecking(false);
-        });
-    }
+      .catch(() => {})
+      .finally(() => {
+        if (active) setSessionChecking(false);
+      });
 
     return () => {
       active = false;
     };
   }, [refreshPublicAuthConfig]);
+
+  useEffect(() => {
+    applyAppearancePreferences(appearance);
+  }, [appearance]);
 
   const playNotificationChime = useCallback((category: AppNotification['category'] = 'system') => {
     if (!notifSoundRef.current) return;
@@ -984,7 +1006,10 @@ export default function App() {
 
   const applyAuthenticatedSession = (user: UserAccount, token: string, preserveRoute = false) => {
     try {
-      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+      if (token) {
+        window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+      }
+      (window as any).__telepluseAuthToken = token || '';
     } catch {}
     authTokenRef.current = token;
     setAuthToken(token);
@@ -1502,10 +1527,168 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.setAttribute('data-layout-edit-mode', layoutEditMode ? 'true' : 'false');
+    return () => {
+      document.documentElement.removeAttribute('data-layout-edit-mode');
+    };
+  }, [layoutEditMode]);
+
+  // Apply persisted global card layouts whenever activeTab changes
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const container = mainContentRef.current;
+      if (!container) return;
+      const saved = loadAllSectionLayouts();
+      const cards = container.querySelectorAll<HTMLElement>(
+        '.rounded-2xl.border, .rounded-xl.border'
+      );
+      cards.forEach((el, idx) => {
+        if (el.closest('[data-tp-resizable="true"]') || el.hasAttribute('data-tp-resizable')) return;
+        if (el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
+        const key = `auto_${activeTab}_${idx}`;
+        el.dataset.tpAutoLayoutKey = key;
+        const cfg = saved[key];
+        if (cfg) {
+          el.style.marginTop = cfg.marginTop ? `${cfg.marginTop}px` : '';
+          el.style.marginRight = cfg.marginRight ? `${cfg.marginRight}px` : '';
+          el.style.marginBottom = cfg.marginBottom ? `${cfg.marginBottom}px` : '';
+          el.style.marginLeft = cfg.marginLeft ? `${cfg.marginLeft}px` : '';
+          if (cfg.heightPx) el.style.minHeight = `${cfg.heightPx}px`;
+        }
+      });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [activeTab]);
+
+  // Global drag-to-move/resize handler for any card edge when Layout Edit Mode is ON
+  useEffect(() => {
+    if (!layoutEditMode) return;
+    const container = mainContentRef.current;
+    if (!container) return;
+
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('[data-tp-resizable="true"]') || target.closest('.tp-edge-handle')) return;
+      if (target.closest('button, input, select, textarea, a')) return;
+
+      const card = target.closest<HTMLElement>('.rounded-2xl.border, .rounded-xl.border');
+      if (!card || !container.contains(card) || card.closest('.tp-no-margin')) return;
+      const key = card.dataset.tpAutoLayoutKey;
+      if (!key) return;
+
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const rect = card.getBoundingClientRect();
+      const relX = startX - rect.left;
+      const relY = startY - rect.top;
+      const existing = loadAllSectionLayouts()[key] || {
+        marginTop: 0,
+        marginRight: 0,
+        marginBottom: 0,
+        marginLeft: 0,
+      };
+      const startH = rect.height;
+      const nearBottom = rect.bottom - startY < 24;
+      const nearRight = rect.right - startX < 28;
+      const nearLeft = relX < 28;
+      const nearTop = relY < 24;
+      let latest = { ...existing };
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (nearBottom && ev.shiftKey) {
+          latest.marginBottom = Math.max(0, Math.min(160, Math.round(existing.marginBottom + dy)));
+          card.style.marginBottom = `${latest.marginBottom}px`;
+        } else if (nearBottom) {
+          latest.heightPx = Math.max(120, Math.min(1200, Math.round(startH + dy)));
+          card.style.minHeight = `${latest.heightPx}px`;
+        } else if (nearRight) {
+          latest.marginRight = Math.max(0, Math.min(160, Math.round(existing.marginRight - dx)));
+          card.style.marginRight = `${latest.marginRight}px`;
+        } else if (nearLeft) {
+          latest.marginLeft = Math.max(0, Math.min(160, Math.round(existing.marginLeft + dx)));
+          card.style.marginLeft = `${latest.marginLeft}px`;
+        } else if (nearTop) {
+          latest.marginTop = Math.max(0, Math.min(160, Math.round(existing.marginTop + dy)));
+          card.style.marginTop = `${latest.marginTop}px`;
+        } else {
+          // Dragging body of card moves left & top margins freely!
+          latest.marginLeft = Math.max(0, Math.min(160, Math.round(existing.marginLeft + dx)));
+          latest.marginTop = Math.max(0, Math.min(160, Math.round(existing.marginTop + dy)));
+          card.style.marginLeft = `${latest.marginLeft}px`;
+          card.style.marginTop = `${latest.marginTop}px`;
+        }
+      };
+
+      const onUp = () => {
+        saveSectionLayout(key, latest);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    };
+
+    container.addEventListener('pointerdown', onPointerDown);
+    return () => container.removeEventListener('pointerdown', onPointerDown);
+  }, [layoutEditMode]);
+
+  const startWorkspaceEdgeDrag = (side: 'left' | 'right' | 'top' | 'bottom', e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initial = { ...workspaceMargins };
+    setActiveDragHandle(`ws_${side}` as any);
+    let latest = initial;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (side === 'left') {
+        latest = { ...latest, left: Math.max(0, Math.min(280, Math.round(initial.left + dx))) };
+      } else if (side === 'right') {
+        latest = { ...latest, right: Math.max(0, Math.min(280, Math.round(initial.right - dx))) };
+      } else if (side === 'top') {
+        latest = { ...latest, top: Math.max(0, Math.min(160, Math.round(initial.top + dy))) };
+      } else if (side === 'bottom') {
+        latest = { ...latest, bottom: Math.max(0, Math.min(160, Math.round(initial.bottom - dy))) };
+      }
+      setWorkspaceMargins(latest);
+    };
+
+    const onUp = () => {
+      setActiveDragHandle(null);
+      saveWorkspaceMargins(latest);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   const resetWorkspaceDimensions = () => {
     setSidebarWidth(256);
     setModuleWidthPct(100);
     setModuleScale(100);
+    setWorkspaceMargins({ ...DEFAULT_WORKSPACE_MARGINS });
+    saveWorkspaceMargins({ ...DEFAULT_WORKSPACE_MARGINS });
+    resetAllSectionLayouts();
+    // Clear inline styles on auto-layout cards
+    mainContentRef.current
+      ?.querySelectorAll<HTMLElement>('[data-tp-auto-layout-key]')
+      .forEach((el) => {
+        el.style.marginTop = '';
+        el.style.marginRight = '';
+        el.style.marginBottom = '';
+        el.style.marginLeft = '';
+        el.style.minHeight = '';
+      });
   };
 
   // Strict RBAC Tab Enforcement per 5-Role Permission Matrix
@@ -2271,14 +2454,14 @@ export default function App() {
   const handleLogout = () => {
     const tokenToClose = authTokenRef.current;
     const loggedOutUser = authenticatedUser;
-    if (tokenToClose) {
-      void fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${tokenToClose}` },
-      }).catch(() => {});
-    }
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: tokenToClose ? { Authorization: `Bearer ${tokenToClose}` } : undefined,
+    }).catch(() => {});
     try {
       window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+      (window as any).__telepluseAuthToken = '';
     } catch {}
     storageService.logAction('USER_LOGGED_OUT', 'Auth System', `User @${currentUser.username} logged out.`, currentUser);
     authTokenRef.current = null;
@@ -2790,19 +2973,43 @@ export default function App() {
     }
   };
 
-  const handleClearCache = async () => {
+  const handleClearCache = useCallback(async () => {
     storageService.clearAppCache();
+    try {
+      await fetch('/api/cache/clear', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authTokenRef.current ? { Authorization: `Bearer ${authTokenRef.current}` } : undefined,
+      });
+    } catch {}
+    const updatedAuto = saveAutoCachePreferences({ lastClearedAt: new Date().toISOString() });
+    setAutoCache(updatedAuto);
     await handleRefreshApp();
-    if (canAccessWebsiteSettings(currentUser) !== 'none') {
+    if (canAccessWebsiteSettings(currentUserRef.current || currentUser) !== 'none') {
       storageService.logAction(
         'APP_CACHE_CLEARED',
         'System Performance',
-        'Cleared temporary client cache and reloaded live server state.',
-        currentUser
+        'Cleared temporary client and server cache while keeping active login session.',
+        currentUserRef.current || currentUser
       );
       setAuditLogs(storageService.getAuditLogs());
     }
-  };
+  }, [currentUser]);
+
+  const autoCacheRanOnLoadRef = useRef(false);
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    if (autoCache.clearOnLoad && !autoCacheRanOnLoadRef.current) {
+      autoCacheRanOnLoadRef.current = true;
+      void handleClearCache();
+    }
+    if (!autoCache.enabled) return;
+    const ms = Math.max(5, autoCache.intervalMinutes || 60) * 60_000;
+    const timer = window.setInterval(() => {
+      void handleClearCache();
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [isLoggedIn, autoCache.enabled, autoCache.intervalMinutes, autoCache.clearOnLoad, handleClearCache]);
 
   const canAssignContacts = canAssignContactsToTeam(currentUser);
 
@@ -4847,7 +5054,7 @@ export default function App() {
         <div className="min-h-screen bg-neutral-950 text-neutral-200 flex items-center justify-center">
           <div className="flex flex-col items-center gap-3">
             <div className="w-9 h-9 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
-            <span className="text-xs text-neutral-400">Restoring your TelePulse session...</span>
+            <span className="text-xs text-neutral-400">Restoring your Telepluse CRM session...</span>
           </div>
         </div>
       );
@@ -4966,7 +5173,7 @@ export default function App() {
           }}
         />
         {toastNotification && (
-          <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-sky-500/40 bg-neutral-900/95 text-white p-3.5 shadow-2xl backdrop-blur-md flex items-start gap-3">
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] w-[calc(100vw-2rem)] max-w-md rounded-xl border border-sky-500/40 bg-neutral-900/95 text-white p-3.5 shadow-2xl backdrop-blur-md flex items-start gap-3">
             <BellRing className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
             <button
               type="button"
@@ -4998,7 +5205,14 @@ export default function App() {
     );
   }
 
-  const hasCustomLayoutSize = sidebarWidth !== 256 || moduleWidthPct !== 100 || moduleScale !== 100;
+  const hasCustomLayoutSize =
+    sidebarWidth !== 256 ||
+    moduleWidthPct !== 100 ||
+    moduleScale !== 100 ||
+    workspaceMargins.left !== DEFAULT_WORKSPACE_MARGINS.left ||
+    workspaceMargins.right !== DEFAULT_WORKSPACE_MARGINS.right ||
+    workspaceMargins.top !== DEFAULT_WORKSPACE_MARGINS.top ||
+    workspaceMargins.bottom !== DEFAULT_WORKSPACE_MARGINS.bottom;
   const isMemberLockedFullScreen = currentUser.role === 'member';
   const effectiveFullScreen = isMemberLockedFullScreen || isFullScreen;
   const hideWorkspaceChrome = effectiveFullScreen;
@@ -5041,6 +5255,7 @@ export default function App() {
             currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignOut : undefined
           }
           onClearCache={handleClearCache}
+          onOpenAppearance={() => setShowAppearanceModal(true)}
           onRefreshApp={handleRefreshApp}
           isRefreshingApp={isRefreshingApp}
           notificationBell={renderNotificationBell('header')}
@@ -5161,11 +5376,26 @@ export default function App() {
                   </button>
                 </div>
 
-                {hasCustomLayoutSize && (
+                <button
+                  type="button"
+                  onClick={() => setLayoutEditMode((v) => !v)}
+                  aria-pressed={layoutEditMode}
+                  title="Turn on drag handles on every card/section edge (Top, Right, Bottom, Left) to resize or adjust margins"
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded border text-[11px] font-semibold transition-colors ${
+                    layoutEditMode
+                      ? 'bg-sky-600 text-white border-sky-500 shadow-sm'
+                      : 'border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+                  }`}
+                >
+                  <Move className="w-3 h-3" />
+                  <span>{layoutEditMode ? 'Done Editing Layout' : 'Edit Layout'}</span>
+                </button>
+
+                {(hasCustomLayoutSize || layoutEditMode) && (
                   <button
                     type="button"
                     onClick={resetWorkspaceDimensions}
-                    title="Reset workspace width, scale, and sidebar"
+                    title="Reset workspace width, scale, sidebar, outer margins, and all dragged section margins"
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-neutral-200 dark:border-neutral-800 text-[11px] text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
@@ -5205,10 +5435,20 @@ export default function App() {
           )}
 
           <div
+            style={
+              isMemberLockedFullScreen
+                ? undefined
+                : {
+                    paddingTop: `${workspaceMargins.top}px`,
+                    paddingRight: `${workspaceMargins.right}px`,
+                    paddingBottom: `${workspaceMargins.bottom}px`,
+                    paddingLeft: `${workspaceMargins.left}px`,
+                  }
+            }
             className={
               effectiveTab === 'live_chat'
-                ? 'flex-1 min-h-0 flex justify-center overflow-hidden relative'
-                : 'flex-1 p-4 sm:p-6 lg:p-8 flex justify-center relative'
+                ? 'tp-workspace-frame flex-1 min-h-0 flex justify-center overflow-hidden relative'
+                : 'tp-workspace-frame flex-1 flex justify-center relative'
             }
           >
             <div
@@ -5219,36 +5459,132 @@ export default function App() {
               className={
                 effectiveTab === 'live_chat'
                   ? 'h-full min-h-0 flex flex-col relative transition-[width] duration-75'
-                  : `${moduleWidthPct === 100 ? 'max-w-7xl ' : ''}w-full relative transition-[width] duration-75`
+                  : 'w-full relative transition-[width] duration-75'
               }
             >
-              {/* Portal View Module Drag Resizer Handle (Right Edge) */}
+              {/* 4-Sided Outer Workspace Drag Handles (Left / Right / Top / Bottom) */}
               {!isMemberLockedFullScreen && (
-                <div
-                  role="separator"
-                  aria-orientation="vertical"
-                  onPointerDown={startModuleResize}
-                  onDoubleClick={() => setModuleWidthPct(100)}
-                  title="Drag horizontally to resize portal module width · Double-click for 100%"
-                  className={`hidden md:flex absolute top-0 bottom-0 right-0 w-3 cursor-ew-resize items-center justify-center z-30 group ${
-                    activeDragHandle === 'module' ? 'opacity-100' : 'opacity-75 hover:opacity-100'
-                  }`}
-                >
+                <>
+                  {/* LEFT Edge Handle — Drag horizontally to adjust LEFT margin */}
                   <div
-                    className={`w-1.5 h-12 rounded-full border shadow-xs flex items-center justify-center transition-colors ${
-                      activeDragHandle === 'module'
-                        ? 'bg-sky-500 border-sky-400 text-white'
-                        : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-400 group-hover:border-sky-500 group-hover:text-sky-500'
+                    role="separator"
+                    aria-orientation="vertical"
+                    onPointerDown={(e) => startWorkspaceEdgeDrag('left', e)}
+                    onDoubleClick={() => {
+                      const next = { ...workspaceMargins, left: DEFAULT_WORKSPACE_MARGINS.left };
+                      setWorkspaceMargins(next);
+                      saveWorkspaceMargins(next);
+                    }}
+                    title="Drag left/right to adjust LEFT outer margin · Double-click to reset"
+                    className={`hidden md:flex absolute top-0 bottom-0 -left-3.5 w-3 cursor-ew-resize items-center justify-center z-30 group ${
+                      activeDragHandle === 'ws_left' ? 'opacity-100' : 'opacity-70 hover:opacity-100'
                     }`}
                   >
-                    <GripVertical className="w-2.5 h-3.5" />
-                  </div>
-                  {activeDragHandle === 'module' && (
-                    <div className="pointer-events-none absolute right-4 top-4 px-2 py-0.5 rounded bg-neutral-900 text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow-md">
-                      {moduleWidthPct}% width
+                    <div
+                      className={`w-1.5 h-14 rounded-full border shadow-xs flex items-center justify-center transition-colors ${
+                        activeDragHandle === 'ws_left'
+                          ? 'bg-sky-500 border-sky-400 text-white'
+                          : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-400 group-hover:border-sky-500 group-hover:text-sky-500'
+                      }`}
+                    >
+                      <GripVertical className="w-2.5 h-3.5" />
                     </div>
-                  )}
-                </div>
+                    {activeDragHandle === 'ws_left' && (
+                      <div className="pointer-events-none absolute left-4 top-4 px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow-md">
+                        Left: {workspaceMargins.left}px
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RIGHT Edge Handle — Drag horizontally to adjust RIGHT margin */}
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    onPointerDown={(e) => startWorkspaceEdgeDrag('right', e)}
+                    onDoubleClick={() => {
+                      const next = { ...workspaceMargins, right: DEFAULT_WORKSPACE_MARGINS.right };
+                      setWorkspaceMargins(next);
+                      saveWorkspaceMargins(next);
+                    }}
+                    title="Drag left/right to adjust RIGHT outer margin · Double-click to reset"
+                    className={`hidden md:flex absolute top-0 bottom-0 -right-3.5 w-3 cursor-ew-resize items-center justify-center z-30 group ${
+                      activeDragHandle === 'ws_right' ? 'opacity-100' : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    <div
+                      className={`w-1.5 h-14 rounded-full border shadow-xs flex items-center justify-center transition-colors ${
+                        activeDragHandle === 'ws_right'
+                          ? 'bg-sky-500 border-sky-400 text-white'
+                          : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-400 group-hover:border-sky-500 group-hover:text-sky-500'
+                      }`}
+                    >
+                      <GripVertical className="w-2.5 h-3.5" />
+                    </div>
+                    {activeDragHandle === 'ws_right' && (
+                      <div className="pointer-events-none absolute right-4 top-4 px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow-md">
+                        Right: {workspaceMargins.right}px
+                      </div>
+                    )}
+                  </div>
+
+                  {/* TOP Edge Handle — Drag vertically to adjust TOP margin */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    onPointerDown={(e) => startWorkspaceEdgeDrag('top', e)}
+                    onDoubleClick={() => {
+                      const next = { ...workspaceMargins, top: DEFAULT_WORKSPACE_MARGINS.top };
+                      setWorkspaceMargins(next);
+                      saveWorkspaceMargins(next);
+                    }}
+                    title="Drag up/down to adjust TOP outer margin · Double-click to reset"
+                    className={`hidden md:flex absolute -top-3 left-8 right-8 h-3 cursor-ns-resize items-center justify-center z-30 group ${
+                      activeDragHandle === 'ws_top' ? 'opacity-100' : 'opacity-65 hover:opacity-100'
+                    }`}
+                  >
+                    <div
+                      className={`h-1.5 w-16 rounded-full border shadow-xs transition-colors ${
+                        activeDragHandle === 'ws_top'
+                          ? 'bg-sky-500 border-sky-400'
+                          : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 group-hover:border-sky-500'
+                      }`}
+                    />
+                    {activeDragHandle === 'ws_top' && (
+                      <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow-md">
+                        Top: {workspaceMargins.top}px
+                      </div>
+                    )}
+                  </div>
+
+                  {/* BOTTOM Edge Handle — Drag vertically to adjust BOTTOM margin */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    onPointerDown={(e) => startWorkspaceEdgeDrag('bottom', e)}
+                    onDoubleClick={() => {
+                      const next = { ...workspaceMargins, bottom: DEFAULT_WORKSPACE_MARGINS.bottom };
+                      setWorkspaceMargins(next);
+                      saveWorkspaceMargins(next);
+                    }}
+                    title="Drag up/down to adjust BOTTOM outer margin · Double-click to reset"
+                    className={`hidden md:flex absolute -bottom-3 left-8 right-8 h-3 cursor-ns-resize items-center justify-center z-30 group ${
+                      activeDragHandle === 'ws_bottom' ? 'opacity-100' : 'opacity-65 hover:opacity-100'
+                    }`}
+                  >
+                    <div
+                      className={`h-1.5 w-16 rounded-full border shadow-xs transition-colors ${
+                        activeDragHandle === 'ws_bottom'
+                          ? 'bg-sky-500 border-sky-400'
+                          : 'bg-white dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 group-hover:border-sky-500'
+                      }`}
+                    />
+                    {activeDragHandle === 'ws_bottom' && (
+                      <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded bg-sky-600 text-white text-[10px] font-mono tabular-nums whitespace-nowrap shadow-md">
+                        Bottom: {workspaceMargins.bottom}px
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
             {effectiveTab === 'dashboard' && canAccessTab('dashboard') && (
               <DashboardOverview
@@ -5612,6 +5948,49 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Top-Center Live Notification Popup */}
+      {toastNotification && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] w-[calc(100vw-2rem)] max-w-md rounded-xl border border-sky-500/40 bg-neutral-900/95 text-white p-3.5 shadow-2xl backdrop-blur-md flex items-start gap-3">
+          <BellRing className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+          <button
+            type="button"
+            onClick={() => {
+              setNotifReadIds((prev) =>
+                prev.includes(toastNotification.id) ? prev : [...prev, toastNotification.id]
+              );
+              handleSelectNotification(toastNotification);
+              setToastNotification(null);
+            }}
+            className="text-left flex-1 min-w-0"
+          >
+            <div className="text-xs font-bold truncate">{toastNotification.title}</div>
+            <div className="text-[11px] text-neutral-300 line-clamp-2 mt-0.5">
+              {toastNotification.message}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => setToastNotification(null)}
+            className="text-neutral-400 hover:text-white"
+            aria-label="Dismiss notification toast"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Custom Theme, Toggle, Tone, Sizing & Auto Cache Clear Modal (Top-Center) */}
+      <AppearanceSettingsModal
+        open={showAppearanceModal}
+        onClose={() => setShowAppearanceModal(false)}
+        appearance={appearance}
+        onAppearanceChange={setAppearance}
+        autoCache={autoCache}
+        onAutoCacheChange={setAutoCache}
+        onClearCacheNow={handleClearCache}
+        onApplyThemeMode={(mode) => setTheme(mode)}
+      />
     </div>
   );
 }

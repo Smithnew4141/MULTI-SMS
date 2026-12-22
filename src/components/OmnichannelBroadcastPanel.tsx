@@ -13,7 +13,10 @@ import {
   RefreshCw,
   Eye,
   FileSpreadsheet,
+  GripVertical,
 } from 'lucide-react';
+import { ResizableSection } from './ResizableSection';
+import { getSplitRatio, saveSplitRatio } from '../services/layoutService';
 import {
   Contact,
   UserAccount,
@@ -168,6 +171,34 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       setTargetAssignUserId(assignableUsers[0].id);
     }
   }, [assignableUsers, targetAssignUserId]);
+
+  // Draggable split ratio between Contact List (left) and Bulk Dispatch (right)
+  const splitContainerRef = React.useRef<HTMLDivElement>(null);
+  const [leftSplitPct, setLeftSplitPct] = useState<number>(() => getSplitRatio('broadcast_main_split', 58));
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+
+  const startSplitDrag = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const initialPct = leftSplitPct;
+    const width = splitContainerRef.current?.clientWidth || 1100;
+    setIsDraggingSplit(true);
+    let latest = initialPct;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      latest = Math.max(25, Math.min(78, Math.round(initialPct + (dx / Math.max(400, width)) * 100)));
+      setLeftSplitPct(latest);
+    };
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      saveSplitRatio('broadcast_main_split', latest);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const fetchOmnichannelState = async () => {
     if (!authToken) return;
@@ -805,14 +836,23 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
-        {/* LEFT COLUMN: Choose Contacts from Contact Management (7 cols) */}
-        <div className="xl:col-span-7 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
+      <div
+        ref={splitContainerRef}
+        style={{ ['--bc-left' as string]: `${leftSplitPct}%` }}
+        className="flex flex-col xl:flex-row items-stretch gap-3 xl:gap-0 relative"
+      >
+        {/* LEFT COLUMN: Contact List (draggable width + 4-edge margins/height) */}
+        <ResizableSection
+          layoutId="broadcast_contact_list"
+          label="Contact List"
+          className="w-full xl:w-[var(--bc-left)] shrink-0 min-w-0"
+        >
+        <div className="h-full rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4 text-sky-500" />
               <h2 className="text-sm font-bold text-neutral-900 dark:text-white">
-                Choose Contacts from Contact Management ({filteredContacts.length})
+                Contact List ({filteredContacts.length})
               </h2>
               {selectedContactIds.length > 0 && (
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500 text-white">
@@ -1105,10 +1145,37 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
             </div>
           )}
         </div>
+        </ResizableSection>
 
-        {/* RIGHT COLUMN: Platform Selection + Bulk Dispatch + Assign Contacts to User (5 cols) */}
-        <div className="xl:col-span-5 space-y-4">
+        {/* Center Draggable Vertical Split Divider (horizontal arrow ←→) */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          onPointerDown={startSplitDrag}
+          onDoubleClick={() => {
+            setLeftSplitPct(58);
+            saveSplitRatio('broadcast_main_split', 58);
+          }}
+          title="Drag left/right to resize Contact List vs Bulk Dispatch · Double-click to reset"
+          className={`hidden xl:flex w-4 shrink-0 cursor-col-resize items-center justify-center group select-none ${
+            isDraggingSplit ? 'bg-sky-500/15 rounded-md' : 'hover:bg-sky-500/10 rounded-md'
+          }`}
+        >
+          <div
+            className={`w-1.5 h-16 rounded-full flex items-center justify-center border transition-colors ${
+              isDraggingSplit
+                ? 'bg-sky-500 border-sky-400 text-white'
+                : 'bg-neutral-200 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-500 group-hover:border-sky-500 group-hover:text-sky-400'
+            }`}
+          >
+            <GripVertical className="w-2.5 h-4" />
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Platform Selection + Bulk Dispatch + Assign Contacts to User */}
+        <div className="flex-1 min-w-0 space-y-4">
           {/* Bulk Message Dispatch Card */}
+          <ResizableSection layoutId="broadcast_dispatch_card" label="Bulk Message Dispatch">
           <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
@@ -1402,9 +1469,11 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
               </span>
             </button>
           </div>
+          </ResizableSection>
 
           {/* Assign Contacts to Designated Team User (Super Admin & Admin ONLY) */}
           {canAssignContacts && onRouteContactsToModerator && (
+            <ResizableSection layoutId="broadcast_assign_card" label="Assign Contacts">
             <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3">
               <div>
                 <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
@@ -1460,10 +1529,12 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                 ))}
               </div>
             </div>
+            </ResizableSection>
           )}
 
           {/* Latest Dispatch Log */}
           {(lastDispatch || dispatches.length > 0) && (
+            <ResizableSection layoutId="broadcast_recent_log" label="Recent Broadcasts">
             <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
@@ -1514,6 +1585,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                 })}
               </div>
             </div>
+            </ResizableSection>
           )}
         </div>
       </div>

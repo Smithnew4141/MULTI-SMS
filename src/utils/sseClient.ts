@@ -7,10 +7,6 @@ export function openAuthenticatedEventSource(
   bind: (evtSource: EventSource) => void,
   options?: { onOpen?: () => void }
 ): () => void {
-  if (!authToken) {
-    return () => {};
-  }
-
   let closed = false;
   let activeSource: EventSource | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -19,9 +15,12 @@ export function openAuthenticatedEventSource(
   const connect = async () => {
     if (closed) return;
     try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/events/ticket', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers,
       });
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) return;

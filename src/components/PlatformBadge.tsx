@@ -23,7 +23,7 @@ export interface PlatformDefinition {
   credentialFields: PlatformCredentialField[];
 }
 
-export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
+const RAW_OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
   {
     id: 'whatsapp',
     name: 'WhatsApp',
@@ -31,7 +31,7 @@ export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
     brandColor: '#25D366',
     badgeClass: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
     ringClass: 'ring-emerald-500/40',
-    description: 'Meta WhatsApp Cloud API or custom WhatsApp Business gateway.',
+    description: 'Meta WhatsApp Cloud API (Personal & Business) or custom WhatsApp gateway.',
     credentialFields: [
       {
         key: 'phoneNumberId',
@@ -67,12 +67,12 @@ export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
     brandColor: '#7360F2',
     badgeClass: 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30',
     ringClass: 'ring-violet-500/40',
-    description: 'Viber Bot / Business Messaging API with multiple sender tokens.',
+    description: 'Viber Personal & Business Messaging API with multiple sender tokens.',
     credentialFields: [
       {
         key: 'senderName',
         label: 'Viber Sender / Bot Name',
-        placeholder: 'e.g. TelePulse Support',
+        placeholder: 'e.g. Telepluse Support',
         required: true,
       },
       {
@@ -311,7 +311,7 @@ export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
     brandColor: '#0084FF',
     badgeClass: 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30',
     ringClass: 'ring-blue-500/40',
-    description: 'Log in with Facebook Messenger email/password or attach a Meta Page Token / Bridge Webhook URL for live messaging.',
+    description: 'Personal Messenger & Facebook Pages — email/password login or Meta Page Token / Bridge URL.',
     credentialFields: [
       {
         key: 'email',
@@ -369,7 +369,7 @@ export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
     brandColor: '#FF0050',
     badgeClass: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30',
     ringClass: 'ring-rose-500/40',
-    description: 'Log in directly to TikTok with email/password or attach a Custom Bridge / Webhook URL for live DM relay.',
+    description: 'TikTok Personal & Business — direct login or Custom Bridge / Webhook URL for DM relay.',
     credentialFields: [
       {
         key: 'email',
@@ -427,6 +427,29 @@ export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = [
     ],
   },
 ];
+
+// Canonical platform order requested:
+// Telegram > WhatsApp > Viber > Instagram > Messenger > TikTok > Snapchat > TextNow > Google Voice > SMS
+export const CANONICAL_OMNICHANNEL_ORDER: readonly OmnichannelPlatform[] = [
+  'whatsapp',
+  'viber',
+  'instagram',
+  'messenger',
+  'tiktok',
+  'snapchat',
+  'textnow',
+  'google_voice',
+  'sms',
+] as const;
+
+export const CANONICAL_ALL_PLATFORMS_ORDER: readonly MessagingPlatform[] = [
+  'telegram',
+  ...CANONICAL_OMNICHANNEL_ORDER,
+] as const;
+
+export const OMNICHANNEL_PLATFORMS: PlatformDefinition[] = CANONICAL_OMNICHANNEL_ORDER
+  .map((id) => RAW_OMNICHANNEL_PLATFORMS.find((p) => p.id === id))
+  .filter((p): p is PlatformDefinition => Boolean(p));
 
 export function getPlatformMeta(platform?: MessagingPlatform | 'email' | 'facebook'): {
   id: MessagingPlatform | 'email';

@@ -1,6 +1,72 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --tp-accent: #0ea5e9;
+  --tp-accent-hover: #38bdf8;
+  --tp-surface: #0a0f1c;
+  --tp-ui-scale: 1;
+  --tp-radius: 10px;
+  --tp-margin-top: 0px;
+  --tp-margin-right: 0px;
+  --tp-margin-bottom: 0px;
+  --tp-margin-left: 0px;
+  --tp-margin-workspace: 0px;
+  --tp-component-gap: 0px;
+}
+
+/* Custom Workspace Outer Margin */
+[data-custom-ws-margin="true"] .tp-workspace-frame {
+  padding: var(--tp-margin-workspace) !important;
+}
+
+/* Custom Component Margins applied to cards, panels, sections, and tables */
+[data-custom-margins="true"] main section:not(.tp-no-margin),
+[data-custom-margins="true"] main .rounded-xl.border:not(.tp-no-margin):not(button):not(input):not(select),
+[data-custom-margins="true"] main .rounded-2xl.border:not(.tp-no-margin):not(button):not(input):not(select),
+[data-custom-margins="true"] main .overflow-x-auto > table:not(.tp-no-margin) {
+  margin-top: var(--tp-margin-top);
+  margin-right: var(--tp-margin-right);
+  margin-bottom: var(--tp-margin-bottom);
+  margin-left: var(--tp-margin-left);
+}
+
+/* Keep custom margins safe on header and sidebar cards without shifting fixed modals */
+[data-custom-margins="true"] header:not(.tp-no-margin) {
+  margin: calc(var(--tp-margin-top) / 2) calc(var(--tp-margin-right) / 2) calc(var(--tp-margin-bottom) / 2) calc(var(--tp-margin-left) / 2);
+}
+
+[data-custom-margins="true"] aside:not(.tp-no-margin) {
+  margin: calc(var(--tp-margin-top) / 2) calc(var(--tp-margin-right) / 2) calc(var(--tp-margin-bottom) / 2) calc(var(--tp-margin-left) / 2);
+}
+
+/* Custom Gap spacing between cards, grids & stacked sections inside main workspace */
+[data-custom-gap="true"] main .grid:not(.tp-no-margin) {
+  gap: var(--tp-component-gap);
+}
+
+[data-custom-gap="true"] main [class*="space-y-"]:not(.tp-no-margin) > :not(:first-child) {
+  margin-top: var(--tp-component-gap);
+}
+
+/* Always reveal section drag handles & subtle dashed frames during Layout Edit Mode */
+[data-layout-edit-mode="true"] .tp-edge-handle {
+  opacity: 1 !important;
+}
+
+[data-layout-edit-mode="true"] .tp-resizable-section {
+  outline: 1px dashed rgba(14, 165, 233, 0.55);
+  outline-offset: 2px;
+  border-radius: 1rem;
+}
+
+[data-layout-edit-mode="true"] main .rounded-2xl.border:not(.tp-no-margin):not([data-tp-resizable="true"] > *),
+[data-layout-edit-mode="true"] main .rounded-xl.border:not(.tp-no-margin):not(button):not(input):not(select) {
+  outline: 1px dashed rgba(56, 189, 248, 0.35);
+  outline-offset: 1px;
+  cursor: move;
+}
+
 @layer base {
   body {
     font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
@@ -13,6 +79,49 @@
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
+}
+
+/* Custom Toggle Switch Styles controlled globally via data-toggle-style */
+.tp-toggle-track {
+  border-radius: 9999px;
+}
+.tp-toggle-thumb {
+  border-radius: 9999px;
+}
+
+[data-toggle-style="sharp"] .tp-toggle-track,
+[data-tp-toggle="sharp"] {
+  border-radius: 4px !important;
+}
+[data-toggle-style="sharp"] .tp-toggle-thumb,
+[data-tp-toggle="sharp"] .tp-toggle-thumb {
+  border-radius: 2px !important;
+}
+
+[data-toggle-style="minimal"] .tp-toggle-track,
+[data-tp-toggle="minimal"] {
+  height: 0.9rem !important;
+  border-radius: 9999px !important;
+}
+[data-toggle-style="minimal"] .tp-toggle-thumb,
+[data-tp-toggle="minimal"] .tp-toggle-thumb {
+  width: 1.15rem !important;
+  height: 1.15rem !important;
+  border: 2px solid var(--tp-accent, #0ea5e9);
+}
+
+/* Smooth accent highlight overrides for active theme */
+[data-theme-preset="ocean_slate"] .dark\:bg-neutral-950 {
+  background-color: #0b141a;
+}
+[data-theme-preset="emerald_pro"] .dark\:bg-neutral-950 {
+  background-color: #071712;
+}
+[data-theme-preset="royal_indigo"] .dark\:bg-neutral-950 {
+  background-color: #0c0d1f;
+}
+[data-theme-preset="crimson_carbon"] .dark\:bg-neutral-950 {
+  background-color: #140c10;
 }
 
 .tabular-nums {
@@ -41,4 +150,3 @@
     opacity: 0.85;
   }
 }
-

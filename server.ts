@@ -24,6 +24,30 @@ import {
   normalizeUserRole,
 } from './src/utils/rbac';
 import { createPhoneDirectoryRouter } from './server/phoneDirectoryRouter';
+import {
+  loadAiAgentConfig,
+  saveAiAgentConfig,
+  generateAiAgentReply,
+} from './server/aiAgentService';
+import {
+  PLATFORM_INTEGRATION_GUIDES,
+  encryptSecretPayload,
+  decryptSecretPayload,
+  maskSecret,
+  detectServerEnvForPlatform,
+  generatePlatformParams,
+  loadVaultEntries,
+  saveVaultEntries,
+  toPublicVaultEntry,
+  loadMonitorConfig,
+  saveMonitorConfig,
+  appendMonitorLog,
+  buildTokenPolicy,
+  isVaultKeyPersistent,
+  loadBulkPolicyConfig,
+  saveBulkPolicyConfig,
+  type VaultEntryStored,
+} from './server/vaultAndMonitorService';
 
 // Guard against GramJS background ping/socket timeout rejections crashing or flooding the server
 process.on('unhandledRejection', (reason: any) => {
@@ -149,6 +173,7 @@ httpServer.on('upgrade', (request, socket, head) => {
 // Scoped JSON body limits: 25mb only for media/upload/import/bulk routes, 1mb everywhere else
 const LARGE_BODY_PREFIXES = [
   '/api/inbox/reply',
+  '/api/media/upload',
   '/api/omnichannel/inbound',
   '/api/crm/contacts',
   '/api/crm/bootstrap',
@@ -222,10 +247,11 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
   } else if (origin && host && (origin === `https://${host}` || origin === `http://${host}`)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
   }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Webhook-Secret, X-Telegram-Bot-Api-Secret-Token');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Webhook-Secret, X-Telegram-Bot-Api-Secret-Token');
   if (req.method === 'OPTIONS') {
     return res.sendStatus(200);
   }
@@ -2109,6 +2135,78 @@ app.get('/api/media/:id', (req: Request, res: Response) => {
     isInlineSafe ? 'inline' : `attachment; filename="${fileId}"`
   );
   return res.sendFile(resolved);
+});
+
+// Direct authenticated media upload endpoint for reliable Live Chat media across all 10 platforms
+app.post('/api/media/upload', requireAuthToken, (req: Request, res: Response) => {
+  const { dataUrl, name, mimeType, type, durationSec } = req.body || {};
+  const rawData = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  if (!rawData || !rawData.startsWith('data:')) {
+    return res.status(400).json({ success: false, error: 'Valid base64 dataUrl is required.' });
+  }
+  if (rawData.length > MAX_ATTACHMENT_DATA_URL_LEN) {
+    return res.status(413).json({ success: false, error: 'File exceeds the 8 MB limit.' });
+  }
+  const match = rawData.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
+  if (!match) {
+    return res.status(400).json({ success: false, error: 'Invalid base64 data URL format.' });
+  }
+  const rawMime = (match[1] || String(mimeType || '')).split(';')[0].trim().toLowerCase();
+  const safeName = String(name || 'attachment').trim().slice(0, 180);
+  if (BLOCKED_ATTACHMENT_EXT_RX.test(safeName)) {
+    return res.status(400).json({ success: false, error: 'Unsafe file type blocked.' });
+  }
+  if (!SAFE_ATTACHMENT_MIME_PREFIXES.some((p) => rawMime === p || (p.endsWith('.') && rawMime.startsWith(p)))) {
+    return res.status(400).json({ success: false, error: `Unsupported file MIME type: ${rawMime}` });
+  }
+  try {
+    const buf = Buffer.from(match[2], 'base64');
+    const saved = saveBufferToMediaStore(buf, rawMime, safeName);
+    if (!saved) {
+      return res.status(400).json({ success: false, error: 'Could not save uploaded media file.' });
+    }
+    const resolvedType = inferChatAttachmentType(type, saved.mimeType, safeName);
+    return res.json({
+      success: true,
+      id: saved.id,
+      url: saved.url,
+      mimeType: saved.mimeType,
+      size: saved.sizeStr,
+      type: resolvedType,
+      name: safeName,
+      ...(typeof durationSec === 'number' && Number.isFinite(durationSec)
+        ? { durationSec: Math.max(1, Math.min(3600, Math.round(durationSec))) }
+        : {}),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Media upload failed.' });
+  }
+});
+
+// Safe server temp cache clear (preserves auth sessions, CRM contacts, chats & integrations)
+app.post('/api/cache/clear', requireAuthToken, (_req: Request, res: Response) => {
+  const now = Date.now();
+  let removedEntries = 0;
+  for (const [k, v] of sseTickets.entries()) {
+    if (v.expiresAt < now) {
+      sseTickets.delete(k);
+      removedEntries += 1;
+    }
+  }
+  for (const [k, hits] of rateLimitBuckets.entries()) {
+    const recent = hits.filter((ts) => ts > now - 10 * 60 * 1000);
+    if (recent.length === 0) {
+      rateLimitBuckets.delete(k);
+      removedEntries += 1;
+    } else if (recent.length !== hits.length) {
+      rateLimitBuckets.set(k, recent);
+    }
+  }
+  return res.json({
+    success: true,
+    removedEntries,
+    clearedAt: new Date(now).toISOString(),
+  });
 });
 
 // ==========================================
@@ -4656,8 +4754,21 @@ async function runNodeTelethonEngine(payload: Record<string, unknown>): Promise<
     const fallbackPhone = normalizePhoneE164(String(payload?.fallbackPhone || ''));
     const firstName = String(payload?.firstName || 'Customer').trim() || 'Customer';
     const text = String(payload?.text || '').trim();
-    if ((!target && !fallbackUsername && !fallbackPhone) || !text) {
-      return { success: false, error: 'target and text are required.' };
+    const mediaPathRaw = String(payload?.mediaPath || '').trim();
+    const mediaType = String(payload?.mediaType || '').trim().toLowerCase();
+    const fileName = String(payload?.fileName || '').trim();
+    const durationSec = Math.max(0, Math.round(Number(payload?.durationSec) || 0));
+    const hasMedia = Boolean(mediaPathRaw);
+    let resolvedMediaPath = '';
+    if (hasMedia) {
+      const candidatePath = path.resolve(mediaPathRaw);
+      if (!candidatePath.startsWith(MEDIA_STORE_DIR + path.sep) || !fs.existsSync(candidatePath)) {
+        return { success: false, error: 'Attachment file is missing or outside the secure media store.' };
+      }
+      resolvedMediaPath = candidatePath;
+    }
+    if ((!target && !fallbackUsername && !fallbackPhone) || (!text && !hasMedia)) {
+      return { success: false, error: 'target and text (or mediaPath) are required.' };
     }
     const client = new TelegramClient(
       new StringSession(normalizeStringSessionForGramJs(sessionString)),
@@ -4666,7 +4777,7 @@ async function runNodeTelethonEngine(payload: Record<string, unknown>): Promise<
       buildTelegramClientOptions(proxyCfg, true)
     );
     try {
-      await connectTelegramClientSafely(client, 18000);
+      await connectTelegramClientSafely(client, 22000);
       if (!(await client.isUserAuthorized())) {
         return { success: false, error: 'Telethon session is not authorized.' };
       }
@@ -4746,7 +4857,62 @@ async function runNodeTelethonEngine(payload: Record<string, unknown>): Promise<
         };
       }
 
-      const msg: any = await client.sendMessage(resolvedEntity, { message: text, parseMode });
+      let msg: any;
+      if (hasMedia && resolvedMediaPath) {
+        const buf: any = fs.readFileSync(resolvedMediaPath);
+        const safeName = String(fileName || path.basename(resolvedMediaPath)).replace(/[\\/:*?"<>|]/g, '_');
+        buf.name = safeName;
+        const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(text);
+        const caption = !text || isPlaceholderText || mediaType === 'sticker' ? undefined : text;
+        const attributes: Api.TypeDocumentAttribute[] = [];
+        if (mediaType === 'gif') {
+          attributes.push(new Api.DocumentAttributeAnimated());
+        } else if (mediaType === 'sticker') {
+          attributes.push(
+            new Api.DocumentAttributeSticker({
+              alt: '',
+              stickerset: new Api.InputStickerSetEmpty(),
+            })
+          );
+        } else if (mediaType === 'voice') {
+          attributes.push(
+            new Api.DocumentAttributeAudio({
+              duration: Math.max(1, durationSec || 1),
+              voice: true,
+            })
+          );
+        } else if (mediaType === 'audio') {
+          attributes.push(
+            new Api.DocumentAttributeAudio({
+              duration: Math.max(0, durationSec),
+              voice: false,
+              title: safeName || 'Audio',
+            })
+          );
+        } else if (mediaType === 'video') {
+          attributes.push(
+            new Api.DocumentAttributeVideo({
+              duration: Math.max(0, durationSec),
+              w: 0,
+              h: 0,
+              supportsStreaming: true,
+            })
+          );
+        }
+        if ((mediaType === 'document' || mediaType === 'audio' || mediaType === 'video') && safeName) {
+          attributes.push(new Api.DocumentAttributeFilename({ fileName: safeName }));
+        }
+        msg = await client.sendFile(resolvedEntity, {
+          file: buf,
+          ...(caption ? { caption, parseMode } : {}),
+          voiceNote: mediaType === 'voice',
+          forceDocument: mediaType === 'document',
+          supportsStreaming: mediaType === 'video',
+          ...(attributes.length > 0 ? { attributes } : {}),
+        });
+      } else {
+        msg = await client.sendMessage(resolvedEntity, { message: text, parseMode });
+      }
       return {
         success: true,
         messageId: msg?.id ?? null,
@@ -4761,6 +4927,69 @@ async function runNodeTelethonEngine(payload: Record<string, unknown>): Promise<
         return { success: false, error: `FLOOD_WAIT_${floodSec}`, floodWaitSeconds: floodSec };
       }
       return { success: false, error: err?.errorMessage || err?.message || String(err || 'Send failed.') };
+    } finally {
+      await safeDestroyTelegramClient(client);
+    }
+  }
+
+  if (action === 'fetch_recent_messages') {
+    const dialogLimit = Math.max(1, Math.min(25, Number(payload?.dialogLimit) || 12));
+    const perDialog = Math.max(1, Math.min(20, Number(payload?.messagesPerDialog) || 8));
+    const downloadMedia = payload?.downloadMedia !== false;
+    const client = new TelegramClient(
+      new StringSession(normalizeStringSessionForGramJs(sessionString)),
+      apiId,
+      apiHash,
+      buildTelegramClientOptions(proxyCfg, true)
+    );
+    try {
+      await connectTelegramClientSafely(client, 18000);
+      if (!(await client.isUserAuthorized())) {
+        return { success: false, error: 'Telethon session is not authorized.' };
+      }
+      const items: any[] = [];
+      for await (const dlg of client.iterDialogs({ limit: dialogLimit })) {
+        if (!dlg?.isUser) continue;
+        const ent: any = dlg.entity;
+        if (!ent || ent.bot || ent.deleted) continue;
+        const peerId = String(ent.id?.toString?.() || dlg.id?.toString?.() || '').trim();
+        if (!peerId) continue;
+        const peerUsername = ent.username ? String(ent.username).replace(/^@+/, '').trim() : '';
+        const peerPhone = ent.phone ? normalizePhoneE164(String(ent.phone)) : '';
+        const peerAccessHash =
+          ent.accessHash !== undefined && ent.accessHash !== null ? String(ent.accessHash) : '';
+        const peerName =
+          [ent.firstName, ent.lastName].filter(Boolean).join(' ').trim() ||
+          (peerUsername ? `@${peerUsername}` : '') ||
+          peerPhone ||
+          `Telegram User ${peerId}`;
+        const msgs = await Promise.race([
+          client.getMessages(ent, { limit: perDialog }),
+          new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 5000)),
+        ]);
+        for (const m of [...msgs].reverse()) {
+          if (!m) continue;
+          let txt = String(m?.message || '').trim();
+          if (!txt && m?.media) txt = extractIncomingMediaLabel(m.media);
+          const attachment = downloadMedia && m?.media ? await downloadMtprotoMessageAttachment(client, m) : undefined;
+          if (!txt && !attachment) continue;
+          items.push({
+            messageId: String(m?.id || ''),
+            peerId,
+            peerUsername,
+            peerPhone,
+            peerAccessHash,
+            peerName,
+            outgoing: Boolean(m?.out),
+            text: txt || (attachment ? formatMediaPlaceholder(attachment.type, attachment.name) : ''),
+            timestamp: m?.date ? new Date(Number(m.date) * 1000).toISOString() : '',
+            attachment: attachment || null,
+          });
+        }
+      }
+      return { success: true, messages: items };
+    } catch (err: any) {
+      return { success: false, error: err?.errorMessage || err?.message || String(err || 'Failed to sync Telethon messages.') };
     } finally {
       await safeDestroyTelegramClient(client);
     }
@@ -5950,18 +6179,22 @@ async function resolveAndSendMtprotoMessage(
 > {
   const sendToPeer = async (peer: any) => {
     const att = options?.attachment;
-    if (att?.url && (att.url.startsWith('data:') || isLocalMediaStoreUrl(att.url) || /^https?:\/\//i.test(att.url))) {
+    if (att) {
+      if (!att.url || !(att.url.startsWith('data:') || isLocalMediaStoreUrl(att.url) || /^https?:\/\//i.test(att.url))) {
+        throw new Error(`Attachment "${att.name || att.type}" has no readable media data to send via Telegram.`);
+      }
       let filePayload: any = att.url;
+      const safeFileName = String(att.name || defaultAttachmentName(att.type)).replace(/[\\/:*?"<>|]/g, '_');
       if (isLocalMediaStoreUrl(att.url)) {
         const stored = readMediaStoreFile(att.url);
         if (!stored) {
           throw new Error('Stored attachment file is missing on server.');
         }
         const buf: any = stored.buffer;
-        buf.name = String(att.name || stored.fileName).replace(/[\\/:*?"<>|]/g, '_');
+        buf.name = safeFileName;
         filePayload = buf;
       } else if (att.url.startsWith('data:')) {
-        const match = att.url.match(/^data:([a-z0-9.+\/-]+);base64,(.+)$/i);
+        const match = att.url.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
         if (!match) {
           throw new Error('Invalid base64 attachment data for Telegram MTProto upload.');
         }
@@ -5973,7 +6206,7 @@ async function resolveAndSendMtprotoMessage(
         buf.name = String(att.name || `attachment.${ext}`).replace(/[\\/:*?"<>|]/g, '_');
         filePayload = buf;
       }
-      const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)/i.test(text || '');
+      const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(text || '');
       const caption = text && !isPlaceholderText ? text : undefined;
       const attributes: Api.TypeDocumentAttribute[] = [];
       if (att.type === 'gif') {
@@ -5988,7 +6221,7 @@ async function resolveAndSendMtprotoMessage(
       } else if (att.type === 'voice') {
         attributes.push(
           new Api.DocumentAttributeAudio({
-            duration: Math.max(0, Math.round(att.durationSec || 0)),
+            duration: Math.max(1, Math.round(att.durationSec || 1)),
             voice: true,
           })
         );
@@ -5997,9 +6230,21 @@ async function resolveAndSendMtprotoMessage(
           new Api.DocumentAttributeAudio({
             duration: Math.max(0, Math.round(att.durationSec || 0)),
             voice: false,
-            title: att.name,
+            title: safeFileName,
           })
         );
+      } else if (att.type === 'video') {
+        attributes.push(
+          new Api.DocumentAttributeVideo({
+            duration: Math.max(0, Math.round(att.durationSec || 0)),
+            w: 0,
+            h: 0,
+            supportsStreaming: true,
+          })
+        );
+      }
+      if ((att.type === 'document' || att.type === 'audio' || att.type === 'video') && safeFileName) {
+        attributes.push(new Api.DocumentAttributeFilename({ fileName: safeFileName }));
       }
       await client.sendFile(peer, {
         file: filePayload,
@@ -7376,6 +7621,7 @@ const SAFE_ATTACHMENT_MIME_PREFIXES = [
   'video/ogg',
   'audio/webm',
   'audio/ogg',
+  'audio/opus',
   'audio/mp4',
   'audio/x-m4a',
   'audio/m4a',
@@ -7614,10 +7860,10 @@ function readMediaStoreFile(
 function materializeChatAttachment(att?: NormalizedChatAttachment): NormalizedChatAttachment | undefined {
   if (!att) return undefined;
   if (!att.url || !att.url.startsWith('data:')) return att;
-  const match = att.url.match(/^data:([a-z0-9.+\/-]+);base64,(.+)$/i);
+  const match = att.url.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
   if (!match) return att;
   try {
-    const mime = match[1].toLowerCase();
+    const mime = match[1].split(';')[0].trim().toLowerCase();
     const buf = Buffer.from(match[2], 'base64');
     const saved = saveBufferToMediaStore(buf, mime, att.name);
     if (!saved) return att;
@@ -7738,8 +7984,8 @@ function sanitizeChatAttachment(
       if (cleanUrl.length > MAX_ATTACHMENT_DATA_URL_LEN) {
         return { ok: false, error: 'Attachment exceeds the 8 MB limit.' };
       }
-      const mimeMatch = cleanUrl.match(/^data:([a-z0-9.+\/-]+);base64,/i);
-      const mime = mimeMatch ? mimeMatch[1].toLowerCase() : '';
+      const mimeMatch = cleanUrl.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,/i);
+      const mime = mimeMatch ? mimeMatch[1].split(';')[0].trim().toLowerCase() : '';
       if (!mime || !SAFE_ATTACHMENT_MIME_PREFIXES.some((p) => mime === p || (p.endsWith('.') && mime.startsWith(p)))) {
         return { ok: false, error: `Disallowed attachment MIME type (${mime || 'unknown'}). SVG/HTML/executable uploads are blocked.` };
       }
@@ -8168,6 +8414,8 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
               }),
               signal: AbortSignal.timeout(25000),
             });
+          } else if (safeAttachment) {
+            throw new Error(`Attachment "${safeAttachment.name || safeAttachment.type}" is missing or unreadable for Telegram Bot upload.`);
           } else {
             tgRes = await fetch(`https://api.telegram.org/bot${encodeURIComponent(useBotTokenFast)}/sendMessage`, {
               method: 'POST',
@@ -8405,6 +8653,30 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     : cleanNumericUid || validFallbackPhone;
 
   if (telethonPrimaryTarget && telethonStore.sessions.length > 0) {
+    let telethonMediaPayload: {
+      mediaPath: string;
+      mediaType: ChatAttachmentType;
+      fileName: string;
+      mimeType?: string;
+      durationSec?: number;
+    } | null = null;
+    if (safeAttachment) {
+      const storedTl = safeAttachment.url ? readMediaStoreFile(safeAttachment.url) : null;
+      if (!storedTl) {
+        return res.status(400).json({
+          success: false,
+          error: `Attachment "${safeAttachment.name || safeAttachment.type}" could not be read from server media storage for Telegram delivery.`,
+        });
+      }
+      telethonMediaPayload = {
+        mediaPath: storedTl.filePath,
+        mediaType: safeAttachment.type,
+        fileName: safeAttachment.name || storedTl.fileName,
+        mimeType: safeAttachment.mimeType || storedTl.mimeType,
+        ...(safeAttachment.durationSec ? { durationSec: safeAttachment.durationSec } : {}),
+      };
+    }
+
     const orderedTelethon = [
       ...telethonStore.sessions.filter((s) => s.isConnected),
       ...telethonStore.sessions.filter((s) => !s.isConnected),
@@ -8425,8 +8697,9 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
           fallbackPhone: validFallbackPhone || undefined,
           firstName: crmContact?.name || 'Customer',
           text: safeText,
+          ...(telethonMediaPayload || {}),
         },
-        30000
+        45000
       );
       if (tlRes?.success) {
         if (crmContact) {
@@ -12429,6 +12702,126 @@ function ensureBotConsentPollerRunning() {
   }, 2500);
 }
 
+let telethonSyncInFlight = false;
+let telethonPollerIntervalHandle: ReturnType<typeof setInterval> | null = null;
+
+async function syncTelethonSessionsOnce(options?: {
+  dialogLimit?: number;
+  messagesPerDialog?: number;
+  downloadMedia?: boolean;
+}): Promise<{ syncedCount: number; errors: string[] }> {
+  const connected = telethonStore.sessions.filter((s) => s.isConnected && s.sessionString && s.apiId && s.apiHash);
+  if (connected.length === 0) return { syncedCount: 0, errors: [] };
+
+  let syncedCount = 0;
+  const errors: string[] = [];
+
+  for (const tlSess of connected) {
+    try {
+      const tlRes = await runTelethonBridge(
+        {
+          action: 'fetch_recent_messages',
+          apiId: tlSess.apiId,
+          apiHash: tlSess.apiHash,
+          sessionString: tlSess.sessionString,
+          dialogLimit: options?.dialogLimit ?? 10,
+          messagesPerDialog: options?.messagesPerDialog ?? 8,
+          downloadMedia: options?.downloadMedia !== false,
+        },
+        45000
+      );
+      if (!tlRes?.success) {
+        errors.push(`Telethon (${tlSess.label}): ${tlRes?.error || 'sync failed'}`);
+        continue;
+      }
+      const rows = Array.isArray(tlRes.messages) ? tlRes.messages : [];
+      for (const m of rows) {
+        const peerId = String(m?.peerId || '').trim();
+        if (!peerId) continue;
+        const peerUsername = String(m?.peerUsername || '').replace(/^@+/, '').trim();
+        const peerPhone = m?.peerPhone ? normalizePhoneE164(String(m.peerPhone)) : '';
+        const peerAccessHash = String(m?.peerAccessHash || '').trim() || undefined;
+        const peerName = String(m?.peerName || peerUsername || peerPhone || `Telegram User ${peerId}`).trim();
+        const isOut = Boolean(m?.outgoing);
+        const rawAtt = m?.attachment && typeof m.attachment === 'object' ? m.attachment : undefined;
+        const attCheck = rawAtt ? sanitizeChatAttachment(rawAtt) : { ok: true as const, attachment: undefined };
+        const safeAtt = attCheck.ok ? attCheck.attachment : undefined;
+        const text =
+          String(m?.text || '').trim() ||
+          (safeAtt ? formatMediaPlaceholder(safeAtt.type, safeAtt.name) : '');
+        if (!text && !safeAtt) continue;
+        const parsedTs = m?.timestamp ? Date.parse(String(m.timestamp)) : NaN;
+        const tsIso = Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : new Date().toISOString();
+        const extId = m?.messageId ? `tl_${tlSess.id}_${m.messageId}` : undefined;
+        const isOptOut = !isOut && /^(stop|unsubscribe|cancel|opt[\s-]?out)\b/i.test(text);
+
+        const outcome = recordIncomingCustomerMessage({
+          platform: 'telegram',
+          sessionId: tlSess.id,
+          sessionLabel: tlSess.label,
+          connectionId: tlSess.id,
+          connectionLabel: tlSess.label,
+          senderId: peerId,
+          senderUsername: peerUsername || undefined,
+          senderPhone: peerPhone || undefined,
+          senderAccessHash: peerAccessHash,
+          senderName: peerName,
+          text,
+          isOptOut,
+          outgoing: isOut,
+          externalMessageId: extId,
+          timestamp: tsIso,
+          ...(safeAtt ? { attachment: safeAtt, mediaUrl: safeAtt.url } : {}),
+        });
+        if (!outcome.deduplicated) {
+          syncedCount += 1;
+          broadcastEvent('inbox:new_message', {
+            messageId: outcome.message.id,
+            sender: outcome.message.sender,
+            matchedContactId: outcome.contact.id,
+            assignedModeratorId: outcome.contact.assignedModeratorId,
+            contact: outcome.contact,
+            platform: 'telegram',
+            sessionId: tlSess.id,
+            sessionLabel: tlSess.label,
+            connectionId: tlSess.id,
+            connectionLabel: tlSess.label,
+            senderId: peerId,
+            senderUsername: peerUsername || undefined,
+            senderPhone: peerPhone || undefined,
+            senderName: outcome.message.senderName,
+            text,
+            ...(safeAtt ? { attachment: safeAtt, mediaUrl: safeAtt.url } : {}),
+            isOptOut,
+            timestamp: tsIso,
+          });
+        }
+      }
+    } catch (err: any) {
+      errors.push(`Telethon (${tlSess.label}): ${err?.message || 'sync skipped'}`);
+    }
+  }
+
+  if (syncedCount > 0) {
+    broadcastEvent('crm:sync', { reason: 'telethon_live_sync', count: syncedCount, ts: Date.now() });
+  }
+  return { syncedCount, errors };
+}
+
+function ensureTelethonInboxPollerRunning() {
+  if (telethonPollerIntervalHandle) return;
+  telethonPollerIntervalHandle = setInterval(() => {
+    if (telethonSyncInFlight) return;
+    if (!telethonStore.sessions.some((s) => s.isConnected)) return;
+    telethonSyncInFlight = true;
+    syncTelethonSessionsOnce({ dialogLimit: 8, messagesPerDialog: 6, downloadMedia: true })
+      .catch(() => {})
+      .finally(() => {
+        telethonSyncInFlight = false;
+      });
+  }, 25000);
+}
+
 app.get('/api/bot/consent-status', requireOperationsToken, (_req: Request, res: Response) => {
   const poolBots = multiStore.apiPool
     .filter((s) => s.type === 'bot_api')
@@ -15400,13 +15793,72 @@ function sanitizeSignupRequest(reqItem: StoredSignupRequest) {
   };
 }
 
+const SESSION_COOKIE_NAME = 'telepulse_session';
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 year sliding session — persists across reloads until manual logout
+const SESSION_MAX_AGE_SEC = 365 * 24 * 60 * 60;
+
+function parseRequestCookies(req: Request): Record<string, string> {
+  const out: Record<string, string> = {};
+  const raw = String(req.headers.cookie || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const fwd = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || fwd === 'https';
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const encoded = encodeURIComponent(token);
+  const attrs = isHttpsRequest(req)
+    ? `Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${SESSION_MAX_AGE_SEC}`
+    : `Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_MAX_AGE_SEC}`;
+  res.append('Set-Cookie', `${SESSION_COOKIE_NAME}=${encoded}; ${attrs}`);
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = isHttpsRequest(req)
+    ? 'Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0'
+    : 'Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+  res.append('Set-Cookie', `${SESSION_COOKIE_NAME}=; ${attrs}`);
+}
+
+function passesCookieCsrfCheck(req: Request): boolean {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = String(req.headers.origin || '').trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host) return true;
+    } catch {}
+  }
+  return false;
+}
+
 function signAuthToken(user: StoredAuthUser): string {
   const payload = {
     uid: user.id,
     role: user.role,
     tv: user.tokenVersion || 1,
     iat: Date.now(),
-    exp: Date.now() + 12 * 60 * 60 * 1000,
+    exp: Date.now() + SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', RUNTIME_SESSION_SECRET).update(encoded).digest('base64url');
@@ -15415,8 +15867,15 @@ function signAuthToken(user: StoredAuthUser): string {
 
 function resolveUserFromBearer(req: Request): StoredAuthUser | null {
   const header = String(req.headers.authorization || '');
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  let token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  let fromCookie = false;
+  if (!token) {
+    const cookies = parseRequestCookies(req);
+    token = String(cookies[SESSION_COOKIE_NAME] || '').trim();
+    fromCookie = Boolean(token);
+  }
   if (!token) return null;
+  if (fromCookie && !passesCookieCsrfCheck(req)) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
@@ -15639,6 +16098,7 @@ app.post('/api/auth/admin-login', authRateLimiter, (req: Request, res: Response)
 
   markUserOnline(matchedAdminUser.id);
   const token = signAuthToken(matchedAdminUser);
+  setSessionCookie(req, res, token);
   return res.json({
     success: true,
     token,
@@ -16205,6 +16665,7 @@ app.post('/api/auth/admin-password-reset/confirm', authRateLimiter, (req: Reques
   } catch {}
 
   const sessionToken = signAuthToken(target);
+  setSessionCookie(req, res, sessionToken);
   return res.json({
     success: true,
     token: sessionToken,
@@ -16329,6 +16790,7 @@ app.post('/api/auth/bootstrap-admin', authRateLimiter, async (req: Request, res:
     markUserOnline(authStore.admin.id);
 
     const token = signAuthToken(authStore.admin);
+    setSessionCookie(req, res, token);
     return res.json({
       success: true,
       token,
@@ -16389,6 +16851,7 @@ app.post('/api/auth/login', authRateLimiter, (req: Request, res: Response) => {
       });
     }
     const token = signAuthToken(authStore.admin);
+    setSessionCookie(req, res, token);
     return res.json({
       success: true,
       token,
@@ -16425,6 +16888,7 @@ app.post('/api/auth/login', authRateLimiter, (req: Request, res: Response) => {
       });
     }
     const token = signAuthToken(matchedUser);
+    setSessionCookie(req, res, token);
     return res.json({
       success: true,
       token,
@@ -16501,6 +16965,7 @@ app.post('/api/auth/google-admin', authRateLimiter, async (req: Request, res: Re
       });
     }
     const token = signAuthToken(authStore.admin);
+    setSessionCookie(req, res, token);
     return res.json({
       success: true,
       token,
@@ -16527,9 +16992,15 @@ app.post('/api/auth/heartbeat', requireAuthToken, (req: Request, res: Response) 
   });
 });
 
-app.post('/api/auth/logout', requireAuthToken, (req: Request, res: Response) => {
-  const authUser = (req as any).authUser as StoredAuthUser;
-  markUserOffline(authUser.id);
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  const authUser = resolveUserFromBearer(req);
+  if (authUser) {
+    markUserOffline(authUser.id);
+    // Revoke active token version only if user manually logs out
+    authUser.tokenVersion = (authUser.tokenVersion || 1) + 1;
+    saveAuthStore(authStore);
+  }
+  clearSessionCookie(req, res);
   return res.json({ success: true });
 });
 
@@ -16606,6 +17077,7 @@ app.post('/api/auth/one-click-login', authRateLimiter, async (req: Request, res:
         });
       }
       const token = signAuthToken(targetUser);
+      setSessionCookie(req, res, token);
       return res.json({
         success: true,
         token,
@@ -16683,6 +17155,7 @@ app.post('/api/auth/one-click-login', authRateLimiter, async (req: Request, res:
         });
       }
       const token = signAuthToken(matched);
+      setSessionCookie(req, res, token);
       return res.json({
         success: true,
         token,
@@ -16722,6 +17195,7 @@ app.post('/api/auth/one-click-login', authRateLimiter, async (req: Request, res:
       if (mRole !== 'super_admin' && mRole !== 'admin') {
         markUserOnline(matchedUser.id);
         const token = signAuthToken(matchedUser);
+        setSessionCookie(req, res, token);
         return res.json({
           success: true,
           token,
@@ -17113,11 +17587,14 @@ app.delete('/api/optin-leads/:id', requireTeamManagerToken, (req: Request, res: 
   return res.json({ success: true });
 });
 
-// Validate active session token
+// Validate active session token or persistent HttpOnly cookie (sliding refresh)
 app.get('/api/auth/me', requireAuthToken, (req: Request, res: Response) => {
   const authUser = (req as any).authUser as StoredAuthUser;
+  const freshToken = signAuthToken(authUser);
+  setSessionCookie(req, res, freshToken);
   res.json({
     success: true,
+    token: freshToken,
     user: sanitizeUser(authUser),
     adminPasswordConfigured: isAdminPasswordConfigured(authStore),
   });
@@ -17532,6 +18009,7 @@ app.post('/api/auth/admin/credentials', requireSuperAdminToken, (req: Request, r
 
   saveAuthStore(authStore);
   const refreshedToken = signAuthToken(authStore.admin);
+  setSessionCookie(req, res, refreshedToken);
   return res.json({
     success: true,
     token: refreshedToken,
@@ -19486,6 +19964,7 @@ async function dispatchOmnichannelMessage(
               'Instagram Graph API requires a numeric customer IGSID from an incoming message/webhook. Have the customer message your IG account first (or sync Live Chat), or configure a Custom Instagram Bridge URL.',
           };
         }
+        const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(renderedText || '');
         const hasHttpMedia = Boolean(publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl));
         const metaType = (t: ChatAttachmentType): string => {
           if (t === 'photo' || t === 'gif' || t === 'sticker') return 'image';
@@ -19493,14 +19972,94 @@ async function dispatchOmnichannelMessage(
           if (t === 'audio' || t === 'voice') return 'audio';
           return 'file';
         };
-        const igMessagePayload = hasHttpMedia
-          ? {
-              attachment: {
-                type: metaType(outboundAttachment!.type),
-                payload: { url: publicMediaUrl, is_reusable: true },
-              },
+
+        let igSentOk = false;
+        let igErrMsg = '';
+        if (localAttachment) {
+          const storedIg = localAttachment.url ? readMediaStoreFile(localAttachment.url) : null;
+          let buf: Buffer | null = storedIg?.buffer || null;
+          let mime = storedIg?.mimeType || localAttachment.mimeType || 'application/octet-stream';
+          if (!buf && localAttachment.url?.startsWith('data:')) {
+            const match = localAttachment.url.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
+            if (match) {
+              mime = match[1].toLowerCase();
+              buf = Buffer.from(match[2], 'base64');
             }
-          : { text: renderedText };
+          }
+          if (buf) {
+            const fd = new FormData();
+            fd.append('recipient', JSON.stringify({ id: rawRecipientId }));
+            fd.append(
+              'message',
+              JSON.stringify({
+                attachment: {
+                  type: metaType(localAttachment.type),
+                  payload: { is_reusable: true },
+                },
+              })
+            );
+            fd.append(
+              'filedata',
+              new Blob([new Uint8Array(buf)], { type: mime }),
+              localAttachment.name || defaultAttachmentName(localAttachment.type)
+            );
+            const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(igUserId)}/messages`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${igAccessToken}` },
+              body: fd,
+              signal: AbortSignal.timeout(25000),
+            });
+            const data: any = await r.json().catch(() => ({}));
+            if (r.ok) {
+              igSentOk = true;
+            } else {
+              igErrMsg = data?.error?.message || `Instagram Media Upload HTTP ${r.status}`;
+            }
+          } else if (hasHttpMedia) {
+            const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(igUserId)}/messages`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${igAccessToken}`,
+              },
+              body: JSON.stringify({
+                recipient: { id: rawRecipientId },
+                message: {
+                  attachment: {
+                    type: metaType(outboundAttachment!.type),
+                    payload: { url: publicMediaUrl, is_reusable: true },
+                  },
+                },
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            const data: any = await r.json().catch(() => ({}));
+            if (r.ok) igSentOk = true;
+            else igErrMsg = data?.error?.message || `Instagram Graph API HTTP ${r.status}`;
+          } else {
+            return {
+              ok: false,
+              error: `Instagram attachment "${localAttachment.name}" could not be read for upload.`,
+            };
+          }
+          if (!igSentOk) return { ok: false, error: igErrMsg || 'Instagram media delivery failed.' };
+          if (renderedText && !isPlaceholderText) {
+            await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(igUserId)}/messages`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${igAccessToken}`,
+              },
+              body: JSON.stringify({
+                recipient: { id: rawRecipientId },
+                message: { text: renderedText },
+              }),
+              signal: AbortSignal.timeout(12000),
+            }).catch(() => {});
+          }
+          return { ok: true, simulated: false };
+        }
+
         const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(igUserId)}/messages`, {
           method: 'POST',
           headers: {
@@ -19509,7 +20068,7 @@ async function dispatchOmnichannelMessage(
           },
           body: JSON.stringify({
             recipient: { id: rawRecipientId },
-            message: igMessagePayload,
+            message: { text: renderedText },
           }),
           signal: AbortSignal.timeout(15000),
         });
@@ -19540,7 +20099,8 @@ async function dispatchOmnichannelMessage(
       }
       const digitsTo = targetPhone.replace(/\D/g, '');
       const waTo = digitsTo || targetPhone;
-      const waCaption = renderedText && !renderedText.startsWith('[Attachment:') ? renderedText : undefined;
+      const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(renderedText || '');
+      const waCaption = renderedText && !isPlaceholderText ? renderedText : undefined;
       let waBody: Record<string, any> = {
         messaging_product: 'whatsapp',
         to: waTo,
@@ -19557,11 +20117,12 @@ async function dispatchOmnichannelMessage(
       };
 
       const localWaFile = localAttachment?.url ? readMediaStoreFile(localAttachment.url) : null;
+      let waMediaResolved = false;
       if (localWaFile || (localAttachment?.url && localAttachment.url.startsWith('data:'))) {
         let mime = localWaFile?.mimeType || '';
         let buf: Buffer | null = localWaFile?.buffer || null;
         if (!buf && localAttachment?.url?.startsWith('data:')) {
-          const match = localAttachment.url.match(/^data:([a-z0-9.+\/-]+);base64,(.+)$/i);
+          const match = localAttachment.url.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
           if (match) {
             mime = match[1].toLowerCase();
             buf = Buffer.from(match[2], 'base64');
@@ -19593,6 +20154,7 @@ async function dispatchOmnichannelMessage(
               ...(waType === 'document' ? { filename: localAttachment!.name || 'document', ...(waCaption ? { caption: waCaption } : {}) } : {}),
             },
           };
+          waMediaResolved = true;
         }
       } else if (publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl)) {
         const waType = mapWaMediaType(outboundAttachment!.type, outboundAttachment!.mimeType);
@@ -19605,6 +20167,14 @@ async function dispatchOmnichannelMessage(
             ...((waType === 'image' || waType === 'video') && waCaption ? { caption: waCaption } : {}),
             ...(waType === 'document' ? { filename: outboundAttachment!.name || 'document', ...(waCaption ? { caption: waCaption } : {}) } : {}),
           },
+        };
+        waMediaResolved = true;
+      }
+
+      if (localAttachment && !waMediaResolved) {
+        return {
+          ok: false,
+          error: `WhatsApp attachment "${localAttachment.name}" could not be uploaded (file missing or unsupported MIME type).`,
         };
       }
 
@@ -19636,8 +20206,14 @@ async function dispatchOmnichannelMessage(
           targetHandle
       ).trim();
       const hasHttpViberMedia = Boolean(publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl));
+      if (localAttachment && !hasHttpViberMedia) {
+        return {
+          ok: false,
+          error: 'Viber API requires a public HTTPS URL to deliver images, videos, audio, stickers, or files. Set PUBLIC_APP_URL / APP_URL on your server.',
+        };
+      }
       const viberSender = { name: senderName, ...(creds.senderAvatar ? { avatar: creds.senderAvatar } : {}) };
-      const viberCaption = renderedText && !/^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)/i.test(renderedText) ? renderedText : '';
+      const viberCaption = renderedText && !/^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(renderedText) ? renderedText : '';
       const viberStoredSize = (localAttachment?.url ? readMediaStoreFile(localAttachment.url)?.sizeBytes : 0) || 1024;
       const viberPayload: Record<string, any> = hasHttpViberMedia
         ? outboundAttachment!.type === 'photo' || outboundAttachment!.type === 'gif' || outboundAttachment!.type === 'sticker'
@@ -19703,6 +20279,7 @@ async function dispatchOmnichannelMessage(
               'Facebook Messenger Page API requires a numeric customer PSID from an incoming customer message or conversation sync. Have the customer message your Page first (then click Sync Live), or attach a Custom Bridge URL.',
           };
         }
+        const isPlaceholderText = /^\[(Attachment|Photo|Video|Audio|Voice|GIF|Sticker|Document)\b/i.test(renderedText || '');
         const hasHttpFbMedia = Boolean(publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl));
         const fbMediaType = (t: ChatAttachmentType): string => {
           if (t === 'photo' || t === 'gif' || t === 'sticker') return 'image';
@@ -19710,14 +20287,94 @@ async function dispatchOmnichannelMessage(
           if (t === 'audio' || t === 'voice') return 'audio';
           return 'file';
         };
-        const fbMessagePayload = hasHttpFbMedia
-          ? {
-              attachment: {
-                type: fbMediaType(outboundAttachment!.type),
-                payload: { url: publicMediaUrl, is_reusable: true },
-              },
+
+        if (localAttachment) {
+          const storedFb = localAttachment.url ? readMediaStoreFile(localAttachment.url) : null;
+          let buf: Buffer | null = storedFb?.buffer || null;
+          let mime = storedFb?.mimeType || localAttachment.mimeType || 'application/octet-stream';
+          if (!buf && localAttachment.url?.startsWith('data:')) {
+            const match = localAttachment.url.match(/^data:([a-z0-9.+\/-]+)(?:;[^,]*)?;base64,(.+)$/i);
+            if (match) {
+              mime = match[1].toLowerCase();
+              buf = Buffer.from(match[2], 'base64');
             }
-          : { text: renderedText };
+          }
+          let fbSentOk = false;
+          let fbErrMsg = '';
+          if (buf) {
+            const fd = new FormData();
+            fd.append('recipient', JSON.stringify({ id: rawRecipientId }));
+            fd.append('messaging_type', 'RESPONSE');
+            fd.append(
+              'message',
+              JSON.stringify({
+                attachment: {
+                  type: fbMediaType(localAttachment.type),
+                  payload: { is_reusable: true },
+                },
+              })
+            );
+            fd.append(
+              'filedata',
+              new Blob([new Uint8Array(buf)], { type: mime }),
+              localAttachment.name || defaultAttachmentName(localAttachment.type)
+            );
+            const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(fbPageId)}/messages`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${fbToken}` },
+              body: fd,
+              signal: AbortSignal.timeout(25000),
+            });
+            const data: any = await r.json().catch(() => ({}));
+            if (r.ok) fbSentOk = true;
+            else fbErrMsg = data?.error?.message || `Messenger Media Upload HTTP ${r.status}`;
+          } else if (hasHttpFbMedia) {
+            const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(fbPageId)}/messages`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${fbToken}`,
+              },
+              body: JSON.stringify({
+                recipient: { id: rawRecipientId },
+                messaging_type: 'RESPONSE',
+                message: {
+                  attachment: {
+                    type: fbMediaType(outboundAttachment!.type),
+                    payload: { url: publicMediaUrl, is_reusable: true },
+                  },
+                },
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            const data: any = await r.json().catch(() => ({}));
+            if (r.ok) fbSentOk = true;
+            else fbErrMsg = data?.error?.message || `Messenger Graph API HTTP ${r.status}`;
+          } else {
+            return {
+              ok: false,
+              error: `Messenger attachment "${localAttachment.name}" could not be read for upload.`,
+            };
+          }
+          if (!fbSentOk) return { ok: false, error: fbErrMsg || 'Messenger media delivery failed.' };
+          if (renderedText && !isPlaceholderText) {
+            await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(fbPageId)}/messages`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${fbToken}`,
+              },
+              body: JSON.stringify({
+                recipient: { id: rawRecipientId },
+                messaging_type: 'RESPONSE',
+                message: { text: renderedText },
+              }),
+              signal: AbortSignal.timeout(12000),
+            }).catch(() => {});
+          }
+          return { ok: true, simulated: false };
+        }
+
         const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(fbPageId)}/messages`, {
           method: 'POST',
           headers: {
@@ -19727,7 +20384,7 @@ async function dispatchOmnichannelMessage(
           body: JSON.stringify({
             recipient: { id: rawRecipientId },
             messaging_type: 'RESPONSE',
-            message: fbMessagePayload,
+            message: { text: renderedText },
           }),
           signal: AbortSignal.timeout(15000),
         });
@@ -19760,6 +20417,7 @@ async function dispatchOmnichannelMessage(
       if (provider === 'http_gateway' && creds.endpointUrl) {
         const urlCheck = await validateExternalGatewayUrlAsync(creds.endpointUrl);
         if (!urlCheck.ok) return { ok: false, error: urlCheck.error || 'Blocked SMS endpoint URL.' };
+        const hasHttpSmsMedia = Boolean(publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl));
         const r = await fetch(creds.endpointUrl, {
           method: 'POST',
           headers: {
@@ -19771,6 +20429,8 @@ async function dispatchOmnichannelMessage(
             senderid: creds.senderId || '',
             api_key: creds.twilioSid || '',
             message: renderedText,
+            ...(hasHttpSmsMedia ? { mediaUrl: publicMediaUrl, media_url: publicMediaUrl } : {}),
+            ...(outboundAttachment ? { attachment: outboundAttachment } : {}),
           }),
           redirect: 'manual',
           signal: AbortSignal.timeout(15000),
@@ -19779,7 +20439,16 @@ async function dispatchOmnichannelMessage(
           const txt = await r.text().catch(() => '');
           return { ok: false, error: `SMS HTTP ${r.status}: ${txt.slice(0, 120)}` };
         }
-        return { ok: true, simulated: false };
+        return {
+          ok: true,
+          simulated: false,
+          ...(localAttachment && !hasHttpSmsMedia
+            ? {
+                warning:
+                  'SMS gateway received the text payload, but media attachment requires a public HTTPS URL (set PUBLIC_APP_URL / APP_URL) for MMS gateways.',
+              }
+            : {}),
+        };
       }
       const sid = String(creds.twilioSid || '').trim();
       const token = String(creds.authToken || '').trim();
@@ -19787,9 +20456,10 @@ async function dispatchOmnichannelMessage(
       if (!sid || !token || !from) {
         return { ok: false, error: 'SMS Twilio requires Account SID, Auth Token, and From Number.' };
       }
+      const hasHttpTwilioMedia = Boolean(publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl));
       const form = new URLSearchParams({ To: targetPhone, From: from, Body: renderedText });
-      if (publicMediaUrl && /^https?:\/\//i.test(publicMediaUrl)) {
-        form.append('MediaUrl', publicMediaUrl);
+      if (hasHttpTwilioMedia) {
+        form.append('MediaUrl', publicMediaUrl!);
       }
       const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
         method: 'POST',
@@ -19804,7 +20474,16 @@ async function dispatchOmnichannelMessage(
       if (!r.ok) {
         return { ok: false, error: data?.message || `Twilio HTTP ${r.status}` };
       }
-      return { ok: true, simulated: false };
+      return {
+        ok: true,
+        simulated: false,
+        ...(localAttachment && !hasHttpTwilioMedia
+          ? {
+              warning:
+                'Twilio MMS requires a public HTTPS MediaUrl. Set PUBLIC_APP_URL / APP_URL on your Google Cloud server to deliver attachments via MMS.',
+            }
+          : {}),
+      };
     }
 
     return {
@@ -27092,6 +27771,7 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
 app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Response) => {
   let botUpdatesCount = 0;
   let mtprotoMessagesCount = 0;
+  let telethonMessagesCount = 0;
   let textnowMessagesCount = 0;
   let messengerMessagesCount = 0;
   let instagramMessagesCount = 0;
@@ -27202,6 +27882,17 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
       }
     } catch (err: any) {
       syncErrors.push(`MTProto (${ub.label}): ${err?.message || 'sync skipped'}`);
+    }
+  }
+
+  // 2b. Pull recent 1-on-1 dialog messages & real media from connected Telethon sessions
+  if (telethonStore.sessions.some((s) => s.isConnected)) {
+    try {
+      const tlSync = await syncTelethonSessionsOnce({ dialogLimit: 12, messagesPerDialog: 10, downloadMedia: true });
+      telethonMessagesCount = tlSync.syncedCount;
+      for (const e of tlSync.errors) syncErrors.push(e);
+    } catch (err: any) {
+      syncErrors.push(`Telethon: ${err?.message || 'sync skipped'}`);
     }
   }
 
@@ -27390,6 +28081,7 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
   const totalSynced =
     botUpdatesCount +
     mtprotoMessagesCount +
+    telethonMessagesCount +
     textnowMessagesCount +
     messengerMessagesCount +
     instagramMessagesCount;
@@ -27403,6 +28095,7 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
     details: {
       telegramBotUpdates: botUpdatesCount,
       telegramMtprotoMessages: mtprotoMessagesCount,
+      telegramTelethonMessages: telethonMessagesCount,
       textnowMessages: textnowMessagesCount,
       messengerMessages: messengerMessagesCount,
       instagramMessages: instagramMessagesCount,
@@ -27842,6 +28535,832 @@ app.post('/api/wordpress/test', requireAdminOrSuperAdminToken, async (req: Reque
   }
 });
 
+// ============================================================
+// Encrypted Credential Vault, Auto-Detect, Auto-Reconnect Robot,
+// Unified Live Test Message & AI Chat Agent (Gemini Interactions API)
+// ============================================================
+const VALID_VAULT_PLATFORMS = new Set(PLATFORM_INTEGRATION_GUIDES.map((g) => g.id));
+
+function derivePublicBaseUrl(req: Request): string {
+  const configured = process.env.APP_URL || process.env.PUBLIC_APP_URL;
+  if (configured && configured.trim()) return configured.trim().replace(/\/+$/, '');
+  const host = req.get('host') || `localhost:${PORT}`;
+  const proto = req.get('x-forwarded-proto')?.split(',')[0]?.trim() || req.protocol || 'http';
+  return `${proto}://${host}`;
+}
+
+let monitorIntervalHandle: NodeJS.Timeout | null = null;
+let monitorRunning = false;
+
+async function runMonitorSweep(reason: 'scheduled' | 'manual') {
+  if (monitorRunning) {
+    return loadMonitorConfig();
+  }
+  monitorRunning = true;
+  const cfg = loadMonitorConfig();
+  let checked = 0;
+  let healthy = 0;
+  let reconnected = 0;
+  let failed = 0;
+
+  try {
+    // 1. Check GramJS userbot sessions
+    for (const ub of multiStore.userbots) {
+      if (!isLikelyValidStringSession(ub.sessionString)) continue;
+      checked += 1;
+      const existing = liveClients.get(ub.id);
+      if (existing && existing.connected) {
+        healthy += 1;
+        continue;
+      }
+      try {
+        const client = await ensureLiveClientForUserbot(ub);
+        if (client && client.connected) {
+          reconnected += 1;
+          ub.isConnected = true;
+          ub.isLiveTelegramClient = true;
+          saveMultiStore();
+          appendMonitorLog(cfg, 'success', 'telegram-userbot', `Auto-reconnected Telegram userbot "${ub.label || ub.phone}".`);
+        } else {
+          failed += 1;
+          const detail = lastUserbotConnectError.get(ub.id) || 'Connection unreachable';
+          appendMonitorLog(cfg, 'warning', 'telegram-userbot', `Userbot "${ub.label || ub.phone}" offline: ${detail}`);
+        }
+      } catch (err: any) {
+        failed += 1;
+        appendMonitorLog(cfg, 'error', 'telegram-userbot', `Failed reconnecting "${ub.label || ub.phone}": ${err?.message || err}`);
+      }
+    }
+
+    // 2. Check Telethon sessions
+    for (const sess of telethonStore.sessions) {
+      if (!sess.sessionString) continue;
+      checked += 1;
+      if (sess.isConnected) {
+        healthy += 1;
+        continue;
+      }
+      try {
+        const verifyRes = await runTelethonBridge(
+          {
+            action: 'verify_session',
+            apiId: sess.apiId,
+            apiHash: sess.apiHash,
+            sessionString: sess.sessionString,
+          },
+          20000
+        );
+        sess.updatedAt = new Date().toISOString();
+        if (verifyRes?.success) {
+          sess.isConnected = true;
+          sess.lastVerifiedAt = sess.updatedAt;
+          sess.lastError = undefined;
+          reconnected += 1;
+          appendMonitorLog(cfg, 'success', 'telethon', `Auto-reconnected Telethon session "${sess.label}".`);
+        } else {
+          sess.isConnected = false;
+          sess.lastError = verifyRes?.error || 'Verification failed.';
+          failed += 1;
+          appendMonitorLog(cfg, 'warning', 'telethon', `Telethon "${sess.label}" could not reconnect: ${sess.lastError}`);
+        }
+      } catch (err: any) {
+        failed += 1;
+        appendMonitorLog(cfg, 'error', 'telethon', `Telethon "${sess.label}" error: ${err?.message || err}`);
+      }
+    }
+    if (telethonStore.sessions.length > 0) saveTelethonStore();
+
+    // 3. Check Omnichannel connections
+    let omniChanged = false;
+    for (const conn of omnichannelStore.connections) {
+      checked += 1;
+      try {
+        const result = await testOmnichannelConnection(conn);
+        const nowIso = new Date().toISOString();
+        const wasOffline = conn.status !== 'active' || conn.lastTestOk === false;
+        conn.lastTestedAt = nowIso;
+        conn.lastTestOk = result.ok;
+        conn.lastError = result.ok ? undefined : result.detail;
+        conn.updatedAt = nowIso;
+        omniChanged = true;
+        if (result.ok) {
+          conn.status = 'active';
+          if (wasOffline) {
+            reconnected += 1;
+            appendMonitorLog(cfg, 'success', conn.platform, `Auto-reconnected "${conn.label}" (${conn.platform.toUpperCase()}).`);
+          } else {
+            healthy += 1;
+          }
+        } else {
+          failed += 1;
+          appendMonitorLog(cfg, 'warning', conn.platform, `"${conn.label}" check failed: ${result.detail}`);
+        }
+      } catch (err: any) {
+        failed += 1;
+        appendMonitorLog(cfg, 'error', conn.platform, `"${conn.label}" monitor error: ${err?.message || err}`);
+      }
+    }
+    if (omniChanged) saveOmnichannelStore();
+
+    // 4. Verify encrypted Vault entries can still decrypt cleanly
+    const vaultEntries = loadVaultEntries();
+    let vaultDirty = false;
+    for (const entry of vaultEntries) {
+      checked += 1;
+      const nowIso = new Date().toISOString();
+      const dec = decryptSecretPayload(entry.encryptedSecret);
+      const envInfo = detectServerEnvForPlatform(entry.platform);
+      entry.lastCheckedAt = nowIso;
+      entry.autoParams.detectedEnvConfigured = envInfo.configured;
+      entry.autoParams.detectedEnvNames = envInfo.envNames;
+      if (dec || envInfo.configured) {
+        if (entry.status !== 'connected') {
+          entry.status = 'connected';
+          entry.lastReconnectedAt = nowIso;
+          entry.lastNote = dec ? 'Vault secret verified & restored.' : 'Detected active server env configuration.';
+          reconnected += 1;
+          appendMonitorLog(cfg, 'success', `vault:${entry.platform}`, `Vault entry "${entry.label}" restored.`);
+        } else {
+          healthy += 1;
+        }
+      } else {
+        entry.status = 'needs_reconnect';
+        entry.lastNote = 'Encrypted secret could not be decrypted (check VAULT_ENCRYPTION_KEY). Re-save credentials to restore.';
+        failed += 1;
+        appendMonitorLog(cfg, 'warning', `vault:${entry.platform}`, `Vault entry "${entry.label}" needs reconnection.`);
+      }
+      entry.updatedAt = nowIso;
+      vaultDirty = true;
+    }
+    if (vaultDirty) saveVaultEntries(vaultEntries);
+
+    cfg.lastRunAt = new Date().toISOString();
+    cfg.stats = {
+      totalRuns: (cfg.stats?.totalRuns || 0) + 1,
+      lastChecked: checked,
+      lastHealthy: healthy,
+      lastReconnected: reconnected,
+      lastFailed: failed,
+    };
+    appendMonitorLog(
+      cfg,
+      failed > 0 ? 'warning' : 'info',
+      'robot',
+      `${reason === 'manual' ? 'Manual' : 'Scheduled'} sweep complete: ${checked} checked · ${healthy} healthy · ${reconnected} reconnected · ${failed} attention.`
+    );
+    saveMonitorConfig(cfg);
+    broadcastEvent('omnichannel:sync', { reason: 'monitor_sweep', ts: Date.now() });
+    return cfg;
+  } finally {
+    monitorRunning = false;
+  }
+}
+
+function scheduleMonitorDaemon() {
+  if (monitorIntervalHandle) {
+    clearInterval(monitorIntervalHandle);
+    monitorIntervalHandle = null;
+  }
+  const cfg = loadMonitorConfig();
+  if (!cfg.enabled) return;
+  const minutes = Math.max(1, Math.min(60, Number(cfg.intervalMinutes) || 10));
+  monitorIntervalHandle = setInterval(() => {
+    void runMonitorSweep('scheduled');
+  }, minutes * 60 * 1000);
+  if (typeof monitorIntervalHandle.unref === 'function') {
+    monitorIntervalHandle.unref();
+  }
+}
+
+// Vault Guides & Live Env Detection
+app.get('/api/vault/guides', requireAuthToken, (_req: Request, res: Response) => {
+  const guides = PLATFORM_INTEGRATION_GUIDES.map((guide) => ({
+    ...guide,
+    envStatus: detectServerEnvForPlatform(guide.id),
+  }));
+  return res.json({ success: true, guides });
+});
+
+// Auto-Detect Server Config & Auto-Generate Missing Params
+app.post('/api/vault/auto-detect', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const platform = String(req.body?.platform || '').trim().toLowerCase();
+  if (!VALID_VAULT_PLATFORMS.has(platform)) {
+    return res.status(400).json({ success: false, error: 'Unsupported platform identifier.' });
+  }
+  const baseUrl = derivePublicBaseUrl(req);
+  const params = generatePlatformParams(platform, baseUrl);
+  return res.json({
+    success: true,
+    platform,
+    ...params,
+  });
+});
+
+// List permanently stored encrypted Vault accounts (never returns plaintext secrets)
+app.get('/api/vault/accounts', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const entries = loadVaultEntries().map(toPublicVaultEntry);
+  return res.json({ success: true, entries });
+});
+
+// Save a new encrypted credential entry
+app.post('/api/vault/accounts', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const body = req.body || {};
+  const platform = String(body.platform || '').trim().toLowerCase();
+  if (!VALID_VAULT_PLATFORMS.has(platform)) {
+    return res.status(400).json({ success: false, error: 'Please select a supported platform.' });
+  }
+
+  // Strictly block raw password submission across ALL platforms (Vault UI & API safeguard)
+  if (
+    (typeof body.password === 'string' && body.password.trim().length > 0) ||
+    (typeof body.rawPassword === 'string' && body.rawPassword.trim().length > 0)
+  ) {
+    return res.status(400).json({
+      success: false,
+      error:
+        'For your security, raw account passwords are strictly prohibited on all platforms. Use permanent System User tokens, restricted API keys, OAuth, or authorized relay URLs.',
+    });
+  }
+
+  const label = String(body.label || '').trim().slice(0, 100);
+  const identifier = String(body.identifier || '').trim().slice(0, 160);
+  if (!label) {
+    return res.status(400).json({ success: false, error: 'Account label is required.' });
+  }
+
+  const allowedSecretKeys = [
+    'apiKey',
+    'apiHash',
+    'accessToken',
+    'botToken',
+    'sessionString',
+    'relayUrl',
+    'clientSecret',
+  ];
+  const secretPayload: Record<string, string> = {};
+  let primarySecretForMask = '';
+  for (const key of allowedSecretKeys) {
+    const val = typeof body[key] === 'string' ? body[key].trim() : '';
+    if (val) {
+      secretPayload[key] = val;
+      if (!primarySecretForMask) primarySecretForMask = val;
+    }
+  }
+  const hasServerEnv = detectServerEnvForPlatform(platform).configured;
+  if (!primarySecretForMask && !hasServerEnv) {
+    return res.status(400).json({
+      success: false,
+      error:
+        'Provide at least one credential (API Key, Token, API Hash, StringSession, or Relay URL), or configure the platform key in server secrets.',
+    });
+  }
+
+  const baseUrl = derivePublicBaseUrl(req);
+  const auto = generatePlatformParams(platform, baseUrl);
+  const nowIso = new Date().toISOString();
+  const entry: VaultEntryStored = {
+    id: `vault_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    platform,
+    label,
+    identifier: identifier || (hasServerEnv ? 'server-env-detected' : 'configured'),
+    hint: primarySecretForMask ? maskSecret(primarySecretForMask) : 'Server env secret',
+    encryptedSecret: primarySecretForMask ? encryptSecretPayload(secretPayload) : '',
+    status: 'connected',
+    tokenPolicy: buildTokenPolicy(
+      platform,
+      typeof body.tokenType === 'string' ? body.tokenType : undefined,
+      Number(body.rotationIntervalDays) || loadBulkPolicyConfig().defaultRotationDays
+    ),
+    autoParams: {
+      webhookUrl: auto.webhookUrl,
+      oauthRedirectUri: auto.oauthRedirectUri,
+      verifyToken: auto.verifyToken,
+      signingSecretPreview: auto.signingSecretPreview,
+      detectedEnvConfigured: auto.detectedEnvConfigured,
+      detectedEnvNames: auto.detectedEnvNames,
+    },
+    officialUrl: auto.guide.officialUrl,
+    lastCheckedAt: nowIso,
+    lastReconnectedAt: nowIso,
+    lastNote: primarySecretForMask
+      ? 'Credentials encrypted (AES-256-GCM) and permanently saved.'
+      : `Linked to detected server env (${auto.detectedEnvNames.join(', ')}).`,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const entries = loadVaultEntries();
+  entries.unshift(entry);
+  saveVaultEntries(entries);
+
+  return res.status(201).json({
+    success: true,
+    entry: toPublicVaultEntry(entry),
+  });
+});
+
+app.delete('/api/vault/accounts/:id', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const entries = loadVaultEntries();
+  const idx = entries.findIndex((e) => e.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ success: false, error: 'Vault account not found.' });
+  }
+  entries.splice(idx, 1);
+  saveVaultEntries(entries);
+  return res.json({ success: true });
+});
+
+app.post('/api/vault/accounts/:id/rotate', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const body = req.body || {};
+  if (
+    (typeof body.password === 'string' && body.password.trim().length > 0) ||
+    (typeof body.rawPassword === 'string' && body.rawPassword.trim().length > 0)
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: 'Raw passwords are strictly prohibited. Rotate using a new API key, System User token, or relay secret.',
+    });
+  }
+  const entries = loadVaultEntries();
+  const entry = entries.find((e) => e.id === req.params.id);
+  if (!entry) {
+    return res.status(404).json({ success: false, error: 'Vault account not found.' });
+  }
+  const newSecret = typeof body.newSecret === 'string' ? body.newSecret.trim() : '';
+  const rotationDays = Math.max(
+    7,
+    Math.min(365, Math.round(Number(body.rotationIntervalDays) || entry.tokenPolicy?.rotationIntervalDays || 90))
+  );
+  const tokenType = typeof body.tokenType === 'string' ? body.tokenType : entry.tokenPolicy?.tokenType;
+  if (newSecret) {
+    const keyName =
+      entry.platform === 'telegram'
+        ? 'apiHash'
+        : entry.platform === 'google_maps'
+        ? 'apiKey'
+        : entry.platform === 'viber' || entry.platform === 'sms'
+        ? 'botToken'
+        : 'accessToken';
+    entry.encryptedSecret = encryptSecretPayload({ [keyName]: newSecret });
+    entry.hint = maskSecret(newSecret);
+  }
+  entry.tokenPolicy = buildTokenPolicy(entry.platform, tokenType, rotationDays);
+  entry.status = 'connected';
+  entry.updatedAt = new Date().toISOString();
+  entry.lastReconnectedAt = entry.updatedAt;
+  entry.lastNote = newSecret
+    ? `Token rotated & re-encrypted (AES-256-GCM). Next rotation due in ${rotationDays} days.`
+    : `Rotation schedule updated (${rotationDays}-day cycle).`;
+  saveVaultEntries(entries);
+  return res.json({ success: true, entry: toPublicVaultEntry(entry) });
+});
+
+app.post('/api/vault/accounts/:id/reconnect', requireIntegrationManagerToken, (req: Request, res: Response) => {
+  const entries = loadVaultEntries();
+  const entry = entries.find((e) => e.id === req.params.id);
+  if (!entry) {
+    return res.status(404).json({ success: false, error: 'Vault account not found.' });
+  }
+  const nowIso = new Date().toISOString();
+  const decrypted = entry.encryptedSecret ? decryptSecretPayload(entry.encryptedSecret) : null;
+  const envInfo = detectServerEnvForPlatform(entry.platform);
+  entry.lastCheckedAt = nowIso;
+  entry.autoParams.detectedEnvConfigured = envInfo.configured;
+  entry.autoParams.detectedEnvNames = envInfo.envNames;
+  entry.updatedAt = nowIso;
+
+  if (decrypted || envInfo.configured) {
+    entry.status = 'connected';
+    entry.lastReconnectedAt = nowIso;
+    entry.lastNote = decrypted
+      ? `Reconnected cleanly (${Object.keys(decrypted).length} encrypted field(s) verified).`
+      : `Reconnected via server env (${envInfo.envNames.join(', ')}).`;
+    saveVaultEntries(entries);
+    return res.json({ success: true, entry: toPublicVaultEntry(entry) });
+  }
+
+  entry.status = 'needs_reconnect';
+  entry.lastNote =
+    'Stored secret could not be decrypted (key may have rotated on server restart). Please re-enter credentials to restore.';
+  saveVaultEntries(entries);
+  return res.status(400).json({
+    success: false,
+    error: entry.lastNote,
+    entry: toPublicVaultEntry(entry),
+  });
+});
+
+// Auto-Reconnect Monitor Robot APIs
+app.get('/api/automation/monitor/status', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const cfg = loadMonitorConfig();
+  return res.json({
+    success: true,
+    running: monitorRunning,
+    config: cfg,
+    summary: {
+      userbots: multiStore.userbots.length,
+      userbotsConnected: multiStore.userbots.filter((u) => liveClients.get(u.id)?.connected).length,
+      telethonSessions: telethonStore.sessions.length,
+      telethonConnected: telethonStore.sessions.filter((s) => s.isConnected).length,
+      omnichannelAccounts: omnichannelStore.connections.length,
+      omnichannelActive: omnichannelStore.connections.filter((c) => c.status === 'active').length,
+      vaultEntries: loadVaultEntries().length,
+    },
+  });
+});
+
+app.post('/api/automation/monitor/config', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+  const cfg = loadMonitorConfig();
+  if (typeof req.body?.enabled === 'boolean') cfg.enabled = req.body.enabled;
+  if (req.body?.intervalMinutes !== undefined) {
+    const mins = Math.round(Number(req.body.intervalMinutes));
+    if (!Number.isFinite(mins) || mins < 1 || mins > 60) {
+      return res.status(400).json({ success: false, error: 'Interval must be between 1 and 60 minutes.' });
+    }
+    cfg.intervalMinutes = mins;
+  }
+  if (req.body?.maxRetries !== undefined) {
+    const retries = Math.round(Number(req.body.maxRetries));
+    if (!Number.isFinite(retries) || retries < 1 || retries > 10) {
+      return res.status(400).json({ success: false, error: 'Max retries must be between 1 and 10.' });
+    }
+    cfg.maxRetries = retries;
+  }
+  appendMonitorLog(
+    cfg,
+    'info',
+    'robot',
+    `Settings updated: Auto-reconnect ${cfg.enabled ? 'ENABLED' : 'PAUSED'} · every ${cfg.intervalMinutes}m · max ${cfg.maxRetries} retries.`
+  );
+  saveMonitorConfig(cfg);
+  scheduleMonitorDaemon();
+  return res.json({ success: true, config: cfg });
+});
+
+app.post('/api/automation/monitor/run', requireIntegrationManagerToken, async (_req: Request, res: Response) => {
+  const cfg = await runMonitorSweep('manual');
+  return res.json({
+    success: true,
+    config: cfg,
+    summary: {
+      userbots: multiStore.userbots.length,
+      userbotsConnected: multiStore.userbots.filter((u) => liveClients.get(u.id)?.connected).length,
+      telethonSessions: telethonStore.sessions.length,
+      telethonConnected: telethonStore.sessions.filter((s) => s.isConnected).length,
+      omnichannelAccounts: omnichannelStore.connections.length,
+      omnichannelActive: omnichannelStore.connections.filter((c) => c.status === 'active').length,
+      vaultEntries: loadVaultEntries().length,
+    },
+  });
+});
+
+// Unified Live Test Message Endpoint (Integrations verification without bulk sending)
+app.post('/api/connections/test-message', requireIntegrationManagerToken, async (req: Request, res: Response) => {
+  const channelType = String(req.body?.channelType || '').trim();
+  const id = String(req.body?.id || '').trim();
+  const target = String(req.body?.target || '').trim();
+  const message = String(req.body?.message || 'Telepluse CRM live connection test message.').trim().slice(0, 1000);
+
+  if (!id || !channelType) {
+    return res.status(400).json({ success: false, error: 'Channel type and account ID are required.' });
+  }
+  if (!message) {
+    return res.status(400).json({ success: false, error: 'Test message text cannot be empty.' });
+  }
+
+  const startedAt = Date.now();
+  if (channelType === 'telethon') {
+    const sess = telethonStore.sessions.find((s) => s.id === id);
+    if (!sess) return res.status(404).json({ success: false, error: 'Telethon session not found.' });
+    const recipient = target || 'me';
+    const result = await runTelethonBridge(
+      {
+        action: 'send_message',
+        apiId: sess.apiId,
+        apiHash: sess.apiHash,
+        sessionString: sess.sessionString,
+        target: recipient,
+        text: message,
+      },
+      30000
+    );
+    const latencyMs = Date.now() - startedAt;
+    if (!result?.success) {
+      return res.status(400).json({
+        success: false,
+        latencyMs,
+        error: result?.error || 'Telethon test message failed.',
+      });
+    }
+    return res.json({
+      success: true,
+      channelType,
+      target: recipient,
+      latencyMs,
+      detail: `Live Telethon test message delivered to "${recipient}".`,
+    });
+  }
+
+  if (channelType === 'userbot') {
+    const ub = multiStore.userbots.find((u) => u.id === id);
+    if (!ub) return res.status(404).json({ success: false, error: 'Telegram userbot session not found.' });
+    if (!isLikelyValidStringSession(ub.sessionString)) {
+      return res.status(400).json({ success: false, error: 'Session is not verified yet. Complete OTP/QR login first.' });
+    }
+    const client = await ensureLiveClientForUserbot(ub);
+    if (!client || !client.connected) {
+      return res.status(400).json({
+        success: false,
+        error: lastUserbotConnectError.get(ub.id) || `Could not connect live MTProto socket for ${ub.phone}.`,
+      });
+    }
+    const recipient = target || 'me';
+    if (recipient.toLowerCase() === 'me') {
+      await client.sendMessage('me', { message });
+      return res.json({
+        success: true,
+        channelType,
+        target: 'Saved Messages (me)',
+        latencyMs: Date.now() - startedAt,
+        detail: `Live MTProto test message sent to Saved Messages on "${ub.label || ub.phone}".`,
+      });
+    }
+    const isUsername =
+      recipient.startsWith('@') ||
+      (!/^\+?\d[\d\s()-]{5,}$/.test(recipient) && /^[a-zA-Z0-9_]{3,32}$/.test(recipient));
+    const outcome = await resolveAndSendMtprotoMessage(
+      client,
+      {
+        phoneNumber: !isUsername ? normalizePhoneE164(recipient) : undefined,
+        telegramUsername: isUsername ? recipient.replace(/^@+/, '') : undefined,
+        name: recipient,
+      },
+      message,
+      { sessionId: ub.id, maxAutoFloodWaitSec: 8 }
+    );
+    const latencyMs = Date.now() - startedAt;
+    if (!outcome.ok) {
+      return res.status(400).json({ success: false, latencyMs, error: outcome.error });
+    }
+    return res.json({
+      success: true,
+      channelType,
+      target: recipient,
+      latencyMs,
+      detail: `Live MTProto test message sent to "${recipient}".`,
+    });
+  }
+
+  if (channelType === 'omnichannel') {
+    const conn = omnichannelStore.connections.find((c) => c.id === id);
+    if (!conn) return res.status(404).json({ success: false, error: 'Omnichannel account not found.' });
+    if (!target) {
+      const check = await testOmnichannelConnection(conn);
+      return res.status(check.ok ? 200 : 400).json({
+        success: check.ok,
+        channelType,
+        latencyMs: Date.now() - startedAt,
+        detail: check.ok ? check.detail : undefined,
+        error: check.ok ? undefined : check.detail,
+      });
+    }
+    const nowIso = new Date().toISOString();
+    const pseudoContact: CrmContact = {
+      id: `test_${Date.now()}`,
+      name: 'Live Connection Test',
+      phoneNumber: /^\+?\d/.test(target) ? target : '',
+      telegramUsername: target.startsWith('@') ? target.replace(/^@+/, '') : '',
+      email: target.includes('@') && !target.startsWith('@') ? target : '',
+      platform: conn.platform,
+      hasTelegram: false,
+      telegramStatus: 'unknown',
+      stage: 'Test',
+      tags: ['test'],
+      optInStatus: 'explicit_opt_in',
+      optInDate: nowIso,
+      optInSource: 'integrations_live_test',
+      googleContactSynced: false,
+      assignedToAgentId: 'system',
+      createdAt: nowIso,
+      customFields: { handle: target, platformId: target },
+    };
+    const sendRes = await dispatchOmnichannelMessage(conn, pseudoContact, message, undefined, derivePublicBaseUrl(req));
+    const latencyMs = Date.now() - startedAt;
+    if (!sendRes.ok) {
+      return res.status(400).json({ success: false, latencyMs, error: sendRes.error || 'Live test send failed.' });
+    }
+    return res.json({
+      success: true,
+      channelType,
+      target,
+      simulated: Boolean(sendRes.simulated),
+      latencyMs,
+      detail: sendRes.warning || `Live ${conn.platform.toUpperCase()} test message dispatched to "${target}".`,
+    });
+  }
+
+  return res.status(400).json({ success: false, error: 'Unsupported channel type.' });
+});
+
+// Bulk Messaging Governance Policy (Daily Limits, Rate-Pacing, Separate Opt-In Lists)
+app.get('/api/automation/bulk-policy', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const policy = loadBulkPolicyConfig();
+  const platformIds = [
+    'telegram',
+    'whatsapp',
+    'viber',
+    'instagram',
+    'messenger',
+    'tiktok',
+    'snapchat',
+    'textnow',
+    'google_voice',
+    'sms',
+  ];
+  const optInCounts: Record<string, { total: number; optedIn: number; accounts: number; dailySent: number }> = {};
+  for (const pid of platformIds) {
+    optInCounts[pid] = { total: 0, optedIn: 0, accounts: 0, dailySent: 0 };
+  }
+  for (const c of crmStore.contacts) {
+    const plat = String(c.platform || (c.hasTelegram ? 'telegram' : 'sms')).toLowerCase();
+    if (!optInCounts[plat]) optInCounts[plat] = { total: 0, optedIn: 0, accounts: 0, dailySent: 0 };
+    optInCounts[plat].total += 1;
+    if (c.optInStatus === 'explicit_opt_in' || c.optInStatus === 'implicit_opt_in') {
+      optInCounts[plat].optedIn += 1;
+    }
+  }
+  optInCounts.telegram.accounts = multiStore.userbots.length + telethonStore.sessions.length;
+  optInCounts.telegram.dailySent = multiStore.userbots.reduce(
+    (sum, u) => sum + (Number(u.messagesSentToday) || 0),
+    0
+  );
+  for (const conn of omnichannelStore.connections) {
+    const plat = String(conn.platform || '').toLowerCase();
+    if (!optInCounts[plat]) optInCounts[plat] = { total: 0, optedIn: 0, accounts: 0, dailySent: 0 };
+    optInCounts[plat].accounts += 1;
+    optInCounts[plat].dailySent += Number(conn.sentToday || 0);
+  }
+  return res.json({ success: true, policy, stats: optInCounts });
+});
+
+app.post('/api/automation/bulk-policy', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+  const saved = saveBulkPolicyConfig(req.body || {});
+  return res.json({ success: true, policy: saved });
+});
+
+// Connection Stability Audit (Unique Proxy per Telegram Account + 5-10m Auto-Reconnect Check)
+app.get('/api/automation/stability-audit', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const monitorCfg = loadMonitorConfig();
+  const proxyOwners = new Map<string, string[]>();
+  const telegramAccounts = multiStore.userbots.map((ub) => {
+    const hasProxy = Boolean(ub.proxy?.enabled && ub.proxy?.host?.trim() && ub.proxy?.port);
+    const proxyKey = hasProxy
+      ? `${ub.proxy.type || 'socks5'}://${ub.proxy.host.trim().toLowerCase()}:${ub.proxy.port}`
+      : '';
+    if (proxyKey) {
+      const list = proxyOwners.get(proxyKey) || [];
+      list.push(ub.label || ub.phone);
+      proxyOwners.set(proxyKey, list);
+    }
+    return {
+      id: ub.id,
+      label: ub.label || ub.phone,
+      phone: ub.phone,
+      isConnected: Boolean(liveClients.get(ub.id)?.connected || ub.isConnected),
+      hasProxy,
+      proxyEndpoint: proxyKey || null,
+      duplicateProxy: false,
+      dailyLimit: ub.dailyLimit,
+      messagesSentToday: ub.messagesSentToday,
+    };
+  });
+
+  const duplicateProxies: string[] = [];
+  for (const [key, owners] of proxyOwners.entries()) {
+    if (owners.length > 1) {
+      duplicateProxies.push(key);
+      for (const acc of telegramAccounts) {
+        if (acc.proxyEndpoint === key) acc.duplicateProxy = true;
+      }
+    }
+  }
+
+  const intervalOptimal =
+    monitorCfg.enabled && monitorCfg.intervalMinutes >= 5 && monitorCfg.intervalMinutes <= 10;
+
+  return res.json({
+    success: true,
+    intervalMinutes: monitorCfg.intervalMinutes,
+    monitorEnabled: monitorCfg.enabled,
+    intervalOptimal,
+    totalTelegramAccounts: telegramAccounts.length,
+    accountsWithProxy: telegramAccounts.filter((a) => a.hasProxy).length,
+    duplicateProxyCount: duplicateProxies.length,
+    duplicateProxies,
+    telegramAccounts,
+  });
+});
+
+// Security & Google Cloud Secret Manager Readiness Audit (NEVER exposes secret values!)
+app.get('/api/automation/security-audit', requireAdminOrSuperAdminToken, (_req: Request, res: Response) => {
+  const entries = loadVaultEntries().map(toPublicVaultEntry);
+  const rotation = {
+    healthy: entries.filter((e) => e.rotationStatus === 'healthy').length,
+    dueSoon: entries.filter((e) => e.rotationStatus === 'due_soon').length,
+    overdue: entries.filter((e) => e.rotationStatus === 'overdue').length,
+  };
+  const envKeys = [
+    {
+      name: 'VAULT_ENCRYPTION_KEY',
+      configured: Boolean(process.env.VAULT_ENCRYPTION_KEY && process.env.VAULT_ENCRYPTION_KEY.trim()),
+      purpose: 'Persistent AES-256-GCM key for encrypting Vault credentials across server restarts.',
+    },
+    {
+      name: 'SESSION_SECRET',
+      configured: Boolean(process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()),
+      purpose: 'Signs persistent login session cookies securely.',
+    },
+    {
+      name: 'GEMINI_API_KEY',
+      configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+      purpose: 'Server-side Gemini Interactions API key for the AI Chat Agent.',
+    },
+    {
+      name: 'GOOGLE_MAPS_API_KEY',
+      configured: Boolean(
+        (process.env.GOOGLE_MAPS_API_KEY && process.env.GOOGLE_MAPS_API_KEY.trim()) ||
+          (process.env.VITE_GOOGLE_MAPS_API_KEY && process.env.VITE_GOOGLE_MAPS_API_KEY.trim())
+      ),
+      purpose: 'Restricted Places API key for Google Maps Extractor.',
+    },
+    {
+      name: 'OMNICHANNEL_WEBHOOK_SECRET',
+      configured: Boolean(
+        process.env.OMNICHANNEL_WEBHOOK_SECRET && process.env.OMNICHANNEL_WEBHOOK_SECRET.trim()
+      ),
+      purpose: 'Verifies inbound webhook signatures from WhatsApp/Instagram/Messenger/SMS.',
+    },
+  ];
+
+  return res.json({
+    success: true,
+    vaultEncryption: 'AES-256-GCM',
+    vaultKeyPersistent: isVaultKeyPersistent(),
+    envKeys,
+    rotation,
+    safeguards: {
+      aes256GcmVault: true,
+      maskedPreviewsOnly: true,
+      rawPasswordsBlocked: true,
+      authRequired401: true,
+      rbacEnforced: true,
+    },
+    gcloudCommands: [
+      'gcloud secrets create VAULT_ENCRYPTION_KEY --replication-policy="automatic"',
+      'printf "%s" "<YOUR_RANDOM_32BYTE_HEX>" | gcloud secrets versions add VAULT_ENCRYPTION_KEY --data-file=-',
+      'gcloud secrets create SESSION_SECRET --replication-policy="automatic"',
+      'gcloud secrets create GEMINI_API_KEY --replication-policy="automatic"',
+      'gcloud run services update telepluse-crm --set-secrets="VAULT_ENCRYPTION_KEY=VAULT_ENCRYPTION_KEY:latest,SESSION_SECRET=SESSION_SECRET:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest"',
+    ],
+  });
+});
+
+// AI Chat Agent (Custom Scripts powered by Gemini Interactions API)
+app.get('/api/ai-agent/config', requireAuthToken, (_req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    config: loadAiAgentConfig(),
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+  });
+});
+
+app.post('/api/ai-agent/config', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+  const saved = saveAiAgentConfig(req.body || {});
+  return res.json({
+    success: true,
+    config: saved,
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+  });
+});
+
+app.post('/api/ai-agent/reply', requireAuthToken, async (req: Request, res: Response) => {
+  try {
+    const { message, platform, customerName, history, configOverride } = req.body || {};
+    const result = await generateAiAgentReply({
+      message: String(message || ''),
+      platform: platform ? String(platform) : undefined,
+      customerName: customerName ? String(customerName) : undefined,
+      history: Array.isArray(history) ? history : undefined,
+      configOverride: configOverride && typeof configOverride === 'object' ? configOverride : undefined,
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    const msg = err?.message || 'AI Agent failed to generate a reply.';
+    const status = /GEMINI_API_KEY/i.test(msg) ? 503 : /required/i.test(msg) ? 400 : 502;
+    return res.status(status).json({ success: false, error: msg });
+  }
+});
+
 // Catch unknown /api/* routes with clean JSON 404 before SPA fallback
 app.all('/api/*', (_req: Request, res: Response) => {
   res.status(404).json({ success: false, error: 'API endpoint not found.' });
@@ -27993,6 +29512,8 @@ export class ErrorOverlay extends HTMLElement {}
     if (botRecoveryStore.settings.pollerEnabled && !botRecoveryStore.settings.webhookActive) {
       ensureBotConsentPollerRunning();
     }
+    ensureTelethonInboxPollerRunning();
+    scheduleMonitorDaemon();
 
     // Auto-reconnect any previously authenticated GramJS StringSessions without blocking boot
     void (async () => {

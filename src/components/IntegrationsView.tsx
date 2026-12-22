@@ -58,6 +58,12 @@ import { BotMessagingHubView } from './BotMessagingHubView';
 import { TelethonHubView } from './TelethonHubView';
 import { ProxyPoolPanel } from './ProxyPoolPanel';
 import { ModuleWebhooksPanel, InlineModuleWebhookCard } from './ModuleWebhooksPanel';
+import { AutomationAndVaultPanel } from './AutomationAndVaultPanel';
+import { SmsGatewayDirectory } from './SmsGatewayDirectory';
+import {
+  PLATFORM_INTEGRATION_LINKS,
+  PLATFORM_ORDER_10,
+} from '../data/integrationLinksAndSmsGateways';
 import {
   ROLE_LABELS,
   canManageGlobalIntegrationRules,
@@ -135,7 +141,7 @@ const ALL_PLATFORM_CARDS: Array<{
   description: string;
 }> = [
   {
-    id: 'telegram',
+    id: 'telegram' as MessagingPlatform,
     name: 'Telegram',
     description: 'MTProto Userbots, Bot API Tokens, Bot System & Recovery, and Telegram Settings.',
   },
@@ -144,7 +150,11 @@ const ALL_PLATFORM_CARDS: Array<{
     name: p.name,
     description: p.description,
   })),
-];
+].sort((a, b) => {
+  const ai = PLATFORM_ORDER_10.indexOf(a.id);
+  const bi = PLATFORM_ORDER_10.indexOf(b.id);
+  return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
+});
 
 const US_CA_AREA_CODES: Record<'US' | 'CA', Array<{ code: string; label: string }>> = {
   US: [
@@ -276,12 +286,17 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   );
 
   // Active section inside Integrations & active platform
-  const normalizeSection = (sec?: IntegrationsSection): 'platforms' | 'proxy_pool' | 'webhooks' =>
-    canManageRules && (sec === 'proxy_pool' || sec === 'webhooks') ? sec : 'platforms';
+  const normalizeSection = (
+    sec?: IntegrationsSection
+  ): 'platforms' | 'proxy_pool' | 'webhooks' | 'automation_vault' => {
+    if (sec === 'automation_vault' && isTeamManager) return 'automation_vault';
+    if (canManageRules && (sec === 'proxy_pool' || sec === 'webhooks')) return sec;
+    return 'platforms';
+  };
 
-  const [activeSection, setActiveSection] = useState<'platforms' | 'proxy_pool' | 'webhooks'>(
-    normalizeSection(initialRouting?.section)
-  );
+  const [activeSection, setActiveSection] = useState<
+    'platforms' | 'proxy_pool' | 'webhooks' | 'automation_vault'
+  >(normalizeSection(initialRouting?.section));
   const [selectedPlatform, setSelectedPlatform] = useState<MessagingPlatform>(() => {
     const requested = initialRouting?.platform || 'whatsapp';
     if (canUseIntegrationPlatform(currentUser, requested)) return requested;
@@ -1706,6 +1721,23 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               </button>
             </>
           )}
+          {isTeamManager && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSection('automation_vault');
+                emitRoute('automation_vault', selectedPlatform, telegramSubMode);
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeSection === 'automation_vault'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span>Vault, Auto-Reconnect &amp; AI Agent</span>
+            </button>
+          )}
         </div>
 
         <button
@@ -1721,7 +1753,20 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
       {/* Main Integrations Workspace */}
       <div className="space-y-6 w-full">
-          {canManageRules && activeSection === 'proxy_pool' ? (
+          {activeSection === 'automation_vault' && isTeamManager ? (
+            <AutomationAndVaultPanel
+              authToken={authToken}
+              currentUser={currentUser}
+              userbotSessions={userbotSessions}
+              connections={connections}
+              onSwitchToTelegram={() => {
+                setActiveSection('platforms');
+                setSelectedPlatform('telegram');
+                setTelegramSubMode('userbot');
+                emitRoute('platforms', 'telegram', 'userbot');
+              }}
+            />
+          ) : canManageRules && activeSection === 'proxy_pool' ? (
             <ProxyPoolPanel authToken={authToken} isTeamManager={canManageRules} />
           ) : canManageRules && activeSection === 'webhooks' ? (
             <ModuleWebhooksPanel
@@ -1781,6 +1826,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                 {visiblePlatformCards.map((p) => {
                   const stat = platformCounts[p.id] || { total: 0, active: 0 };
                   const isSelected = selectedPlatform === p.id;
+                  const primaryLink = PLATFORM_INTEGRATION_LINKS[p.id]?.links?.[0];
                   return (
                     <button
                       key={p.id}
@@ -1794,12 +1840,26 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                     >
                       <div className="flex items-center justify-between mb-2">
                         <PlatformLogo platform={p.id} size={22} />
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full ${
-                            stat.active > 0 ? 'bg-emerald-500' : 'bg-red-500/80'
-                          }`}
-                          title={stat.active > 0 ? 'Has active account' : 'No active accounts'}
-                        />
+                        <div className="flex items-center gap-1.5">
+                          {primaryLink && (
+                            <a
+                              href={primaryLink.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Open ${primaryLink.label}`}
+                              className="p-1 rounded hover:bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          <span
+                            className={`w-2.5 h-2.5 rounded-full ${
+                              stat.active > 0 ? 'bg-emerald-500' : 'bg-red-500/80'
+                            }`}
+                            title={stat.active > 0 ? 'Has active account' : 'No active accounts'}
+                          />
+                        </div>
                       </div>
                       <div className="text-xs font-bold text-neutral-900 dark:text-white truncate">
                         {p.name}
@@ -1917,6 +1977,39 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* Direct Official Integration Links for Telegram */}
+                  {(() => {
+                    const bundle = PLATFORM_INTEGRATION_LINKS.telegram;
+                    return (
+                      <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Official Telegram Integration Links &amp; Setup Guide</span>
+                          </div>
+                          <span className="text-[10px] text-neutral-600 dark:text-neutral-300">
+                            Min Required: <strong>{bundle.minInputs}</strong>
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-neutral-600 dark:text-neutral-400">{bundle.shortNote}</p>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {bundle.links.map((lnk) => (
+                            <a
+                              key={lnk.url}
+                              href={lnk.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-white dark:bg-neutral-900 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors"
+                            >
+                              <span>{lnk.label}</span>
+                              <ExternalLink className="w-3 h-3 shrink-0" />
+                            </a>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <InlineModuleWebhookCard
                     slug={telegramSubMode === 'bot' || telegramSubMode === 'bot_system' ? 'telegram_bot' : 'telegram_userbot'}
@@ -2994,6 +3087,60 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                 </button>
               )}
             </div>
+
+          {/* Direct Official Integration Links for Active Platform */}
+          {(() => {
+            const bundle = PLATFORM_INTEGRATION_LINKS[activePlatformDef.id];
+            if (!bundle) return null;
+            return (
+              <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Official {activePlatformDef.name} Integration Links &amp; Setup Guide</span>
+                  </div>
+                  <span className="text-[10px] text-neutral-600 dark:text-neutral-300">
+                    Min Required: <strong>{bundle.minInputs}</strong>
+                  </span>
+                </div>
+                <p className="text-[11px] text-neutral-600 dark:text-neutral-400">{bundle.shortNote}</p>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {bundle.links.map((lnk) => (
+                    <a
+                      key={lnk.url}
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-white dark:bg-neutral-900 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors"
+                    >
+                      <span>{lnk.label}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* International SMS Gateway Directory (Free, Open-Source, Free Trial, Paid) */}
+          {activePlatformDef.id === 'sms' && (
+            <SmsGatewayDirectory
+              onSelectGateway={(gw) => {
+                setEditingConnId(null);
+                setConnLabel(`${gw.name} (${gw.tierLabel})`);
+                setConnDeliveryMode(gw.deliveryMode);
+                setConnCreds((prev) => ({
+                  ...prev,
+                  provider: gw.id === 'twilio' ? 'twilio' : 'http_gateway',
+                  endpointUrl: gw.endpointTemplate,
+                }));
+                setStatusBanner({
+                  type: 'success',
+                  text: `Selected ${gw.name} (${gw.tierLabel}). Enter your credentials below and save to connect.`,
+                });
+              }}
+            />
+          )}
 
           <InlineModuleWebhookCard
             slug={activePlatformDef.id}

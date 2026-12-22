@@ -1031,5 +1031,6 @@ export interface ModuleWebhookEntry {
 export type IntegrationsSection =
   | 'platforms'
   | 'proxy_pool'
-  | 'webhooks';
+  | 'webhooks'
+  | 'automation_vault';
 

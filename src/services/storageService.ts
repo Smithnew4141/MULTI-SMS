@@ -187,6 +187,15 @@ export const storageService = {
   clearAppCache: () => {
     const preserve = new Set([
       'telepulse_auth_token',
+      'telepulse_tab_auth_token_v1',
+      'telepulse_audio_prefs_v1',
+      'telepulse_appearance_prefs_v1',
+      'telepulse_auto_cache_prefs_v1',
+      'telepulse_notif_sound',
+      'telepulse_notif_desktop',
+      'telepulse_sidebar_width',
+      'telepulse_module_width_pct',
+      'telepulse_module_scale',
       STORAGE_KEYS.THEME,
       STORAGE_KEYS.LANG,
       STORAGE_KEYS.CURRENT_USER_ID,
@@ -206,7 +215,18 @@ export const storageService = {
           localStorage.removeItem(k);
         }
       }
+      // Preserve auth session token in sessionStorage when clearing cache
+      const savedTabToken = sessionStorage.getItem('telepulse_tab_auth_token_v1');
       sessionStorage.clear();
+      if (savedTabToken) {
+        sessionStorage.setItem('telepulse_tab_auth_token_v1', savedTabToken);
+      }
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        void window.caches
+          .keys()
+          .then((names) => Promise.all(names.map((n) => window.caches.delete(n))))
+          .catch(() => {});
+      }
     } catch (e) {
       console.error('Cache clear error:', e);
     }

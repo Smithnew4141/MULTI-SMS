@@ -22,6 +22,8 @@ import {
   ChevronDown,
   ChevronUp,
   AtSign,
+  ExternalLink,
+  Wand2,
 } from 'lucide-react';
 import { AudienceList, Contact, ContactGroup, TelethonQueuedTarget } from '../types';
 
@@ -1022,6 +1024,21 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
               </div>
             </div>
 
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/20 bg-sky-500/5 px-3 py-2 text-[11px]">
+              <span className="text-neutral-600 dark:text-neutral-300">
+                Get your API ID &amp; Hash from Telegram:
+              </span>
+              <a
+                href="https://my.telegram.org/apps"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+              >
+                <span>my.telegram.org/apps</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+
             {connectMode === 'otp' ? (
               !otpToken ? (
                 <form onSubmit={handleSendOtp} className="space-y-3">
@@ -1237,6 +1254,25 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                     <span>Verify &amp; Save Session</span>
                   </button>
                 </div>
+
+                <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    Don&apos;t have a StringSession yet? Enter your API ID &amp; Hash above and generate one automatically via Phone OTP.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (importApiId.trim()) setApiId(importApiId.trim());
+                      if (importApiHash.trim()) setApiHash(importApiHash.trim());
+                      if (importLabel.trim()) setLabel(importLabel.trim());
+                      setConnectMode('otp');
+                    }}
+                    className="w-full py-2 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    <span>Auto-Generate StringSession via Phone OTP</span>
+                  </button>
+                </div>
               </form>
             )}
           </div>
@@ -1318,6 +1354,41 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                             className="p-1.5 rounded hover:bg-neutral-200/70 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300"
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void (async () => {
+                                try {
+                                  const { ok, data } = await safeFetchJson('/api/connections/test-message', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                      channelType: 'telethon',
+                                      id: s.id,
+                                      target: 'me',
+                                      message: `Telepluse CRM live test from session "${s.label}".`,
+                                    }),
+                                  });
+                                  if (!ok || !data.success) {
+                                    throw new Error(data.error || 'Live test message failed.');
+                                  }
+                                  setBanner({
+                                    type: 'success',
+                                    text: data.detail || `Live test message sent to Saved Messages on "${s.label}".`,
+                                  });
+                                } catch (err: any) {
+                                  setBanner({
+                                    type: 'error',
+                                    text: err?.message || 'Live test message failed.',
+                                  });
+                                }
+                              })();
+                            }}
+                            title="Send live test message to Saved Messages (me)"
+                            className="p-1.5 rounded hover:bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                          >
+                            <Send className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"

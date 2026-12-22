@@ -40,6 +40,7 @@ const PUBLIC_API_PREFIXES = [
 const getActiveAuthToken = (): string => {
   try {
     return (
+      (window as any).__telepluseAuthToken ||
       window.sessionStorage.getItem(SESSION_TOKEN_KEY) ||
       window.localStorage.getItem(LEGACY_AUTH_TOKEN_KEY) ||
       ''
@@ -78,20 +79,24 @@ try {
       const urlPath = rawUrl.startsWith(window.location.origin)
         ? rawUrl.slice(window.location.origin.length)
         : rawUrl;
-      if (
-        urlPath.startsWith('/api/') &&
-        !PUBLIC_API_PREFIXES.some((p) => urlPath.startsWith(p))
-      ) {
-        const token = getActiveAuthToken();
-        if (token) {
-          const headers = new Headers(
-            init?.headers || (input instanceof Request ? input.headers : undefined)
-          );
-          if (!headers.has('Authorization')) {
+      if (urlPath.startsWith('/api/')) {
+        const headers = new Headers(
+          init?.headers || (input instanceof Request ? input.headers : undefined)
+        );
+        if (!headers.has('X-Requested-With')) {
+          headers.set('X-Requested-With', 'TelepluseCRM');
+        }
+        if (!PUBLIC_API_PREFIXES.some((p) => urlPath.startsWith(p))) {
+          const token = getActiveAuthToken();
+          if (token && !headers.has('Authorization')) {
             headers.set('Authorization', `Bearer ${token}`);
           }
-          return originalFetch(input, { ...init, headers });
         }
+        return originalFetch(input, {
+          ...init,
+          headers,
+          credentials: init?.credentials || 'include',
+        });
       }
     } catch {}
     return originalFetch(input, init);

@@ -1323,7 +1323,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <Send className="w-6 h-6 -rotate-12 translate-x-0.5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-white">TelePulse Admin</h1>
+              <h1 className="text-xl font-bold tracking-tight text-white">Telepluse CRM Admin</h1>
               <p className="text-xs text-neutral-400 mt-0.5">
                 Backend Administrator Authentication (Email, Username &amp; Password)
               </p>
@@ -1563,7 +1563,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="flex items-center justify-center w-14 h-14 rounded-2xl bg-sky-500 text-white shadow-xl shadow-sky-500/25">
             <Send className="w-7 h-7 -rotate-12 translate-x-0.5" />
           </div>
-          <span className="font-bold text-2xl tracking-tight text-white">TelePulse</span>
+          <span className="font-bold text-2xl tracking-tight text-white">Telepluse CRM</span>
         </div>
 
         {/* Credentials Card (Only Username/ID & Password) */}
