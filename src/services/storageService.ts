@@ -281,7 +281,7 @@ export const storageService = {
       entity,
       details,
       timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
-      ipAddress: '198.51.100.42',
+      ipAddress: 'client-browser',
     };
     save(STORAGE_KEYS.AUDIT_LOGS, [newLog, ...logs.slice(0, 199)]);
   },

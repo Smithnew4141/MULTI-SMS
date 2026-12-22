@@ -108,6 +108,8 @@ service cloud.firestore {
           'optOutTimestamp', 'optOutReason', 'googleContactSynced', 'assignedToAgentId',
           'assignedModeratorId', 'initialSessionId', 'platform', 'channelStatus',
           'platformConnectionId', 'platformConnectionLabel', 'customFields', 'notes',
+          'realName', 'country', 'countryCode', 'countryFlag', 'city', 'region', 'isp',
+          'ipAddress', 'locationSource',
           'isArchived', 'archivedAt', 'createdAt', 'updatedAt'
         ]) &&
         data.id == contactId &&
@@ -141,6 +143,15 @@ service cloud.firestore {
         isOptStr(data, 'platformConnectionId', 128) &&
         isOptStr(data, 'platformConnectionLabel', 160) &&
         isOptStr(data, 'notes', 2000) &&
+        isOptStr(data, 'realName', 160) &&
+        isOptStr(data, 'country', 100) &&
+        (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 8 && data.countryCode.matches('^[A-Z]{2}$'))) &&
+        isOptStr(data, 'countryFlag', 16) &&
+        isOptStr(data, 'city', 120) &&
+        isOptStr(data, 'region', 120) &&
+        isOptStr(data, 'isp', 200) &&
+        isOptStr(data, 'ipAddress', 64) &&
+        (!('locationSource' in data) || data.locationSource in ['ip', 'phone', 'ip+phone', 'manual']) &&
         isOptStr(data, 'archivedAt', 64) &&
         isOptBool(data, 'isArchived') &&
         (!('customFields' in data) || (data.customFields is map && data.customFields.size() <= 30)) &&
@@ -587,7 +598,9 @@ service cloud.firestore {
                 'optOutTimestamp', 'optOutReason', 'googleContactSynced',
                 'assignedToAgentId', 'assignedModeratorId', 'initialSessionId',
                 'platform', 'channelStatus', 'platformConnectionId', 'platformConnectionLabel',
-                'customFields', 'notes', 'isArchived', 'archivedAt', 'updatedAt'
+                'customFields', 'notes', 'realName', 'country', 'countryCode', 'countryFlag',
+                'city', 'region', 'isp', 'ipAddress', 'locationSource',
+                'isArchived', 'archivedAt', 'updatedAt'
               ])
             )
           );

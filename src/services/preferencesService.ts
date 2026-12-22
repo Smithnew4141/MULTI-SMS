@@ -274,3 +274,45 @@ export function saveAutoCachePreferences(
   } catch {}
   return next;
 }
+
+export interface AutoChatSyncPreferences {
+  enabled: boolean;
+  intervalSeconds: number; // 15 | 30 | 60 | 120 | 300
+  lastSyncedAt: string | null;
+}
+
+const AUTO_CHAT_SYNC_KEY = 'telepulse_auto_chat_sync_prefs_v1';
+
+export const DEFAULT_AUTO_CHAT_SYNC_PREFS: AutoChatSyncPreferences = {
+  enabled: true,
+  intervalSeconds: 30,
+  lastSyncedAt: null,
+};
+
+export function getAutoChatSyncPreferences(): AutoChatSyncPreferences {
+  try {
+    const raw = localStorage.getItem(AUTO_CHAT_SYNC_KEY);
+    if (!raw) return { ...DEFAULT_AUTO_CHAT_SYNC_PREFS };
+    const parsed = JSON.parse(raw);
+    const interval = Number(parsed?.intervalSeconds);
+    return {
+      enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : true,
+      intervalSeconds: Number.isFinite(interval) && interval >= 15 ? Math.min(600, Math.round(interval)) : 30,
+      lastSyncedAt: typeof parsed?.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+    };
+  } catch {
+    return { ...DEFAULT_AUTO_CHAT_SYNC_PREFS };
+  }
+}
+
+export function saveAutoChatSyncPreferences(
+  updates: Partial<AutoChatSyncPreferences>
+): AutoChatSyncPreferences {
+  const next = { ...getAutoChatSyncPreferences(), ...updates };
+  try {
+    localStorage.setItem(AUTO_CHAT_SYNC_KEY, JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('telepluse:autosync-updated', { detail: next }));
+  } catch {}
+  return next;
+}
+

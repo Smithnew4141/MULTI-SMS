@@ -48,6 +48,12 @@ import {
   saveBulkPolicyConfig,
   type VaultEntryStored,
 } from './server/vaultAndMonitorService';
+import { getAuthorizedAdminEmail, getConfiguredPublicBaseUrl } from './server/config';
+import {
+  clearExpiredGeoIpCache,
+  iso2ToFlag,
+  lookupPublicIpGeo,
+} from './server/geoip';
 
 // Guard against GramJS background ping/socket timeout rejections crashing or flooding the server
 process.on('unhandledRejection', (reason: any) => {
@@ -2059,6 +2065,7 @@ function attachIncomingListener(sessionId: string, client: TelegramClient) {
 
         broadcastEvent('inbox:new_message', {
           messageId: message.id,
+          externalMessageId: message.externalMessageId,
           sender: isOutgoing ? 'agent' : 'contact',
           matchedContactId: contact.id,
           assignedModeratorId: contact.assignedModeratorId,
@@ -2202,9 +2209,26 @@ app.post('/api/cache/clear', requireAuthToken, (_req: Request, res: Response) =>
       rateLimitBuckets.set(k, recent);
     }
   }
+  for (const [k, v] of resolvedPhonePeerCache.entries()) {
+    if (now - v.cachedAt > 6 * 3600 * 1000) {
+      resolvedPhonePeerCache.delete(k);
+      removedEntries += 1;
+    }
+  }
+  removedEntries += clearExpiredGeoIpCache();
+  if (processedIncomingMsgKeys.size > 500) {
+    removedEntries += processedIncomingMsgKeys.size;
+    processedIncomingMsgKeys.clear();
+  }
+  const dedupRemoved = deduplicateAllCrmChats();
+  if (dedupRemoved > 0) {
+    saveCrmStore();
+    broadcastEvent('crm:sync', { reason: 'cache_cleared', dedupRemoved, ts: now });
+  }
   return res.json({
     success: true,
-    removedEntries,
+    removedEntries: removedEntries + dedupRemoved,
+    dedupRemoved,
     clearedAt: new Date(now).toISOString(),
   });
 });
@@ -6174,10 +6198,10 @@ async function resolveAndSendMtprotoMessage(
     attachment?: NormalizedChatAttachment;
   }
 ): Promise<
-  | { ok: true; telegramUid?: string; telegramUsername?: string; telegramName?: string }
+  | { ok: true; telegramUid?: string; telegramUsername?: string; telegramName?: string; messageId?: string }
   | { ok: false; noAccount?: boolean; error: string }
 > {
-  const sendToPeer = async (peer: any) => {
+  const sendToPeer = async (peer: any): Promise<string | undefined> => {
     const att = options?.attachment;
     if (att) {
       if (!att.url || !(att.url.startsWith('data:') || isLocalMediaStoreUrl(att.url) || /^https?:\/\//i.test(att.url))) {
@@ -6246,7 +6270,7 @@ async function resolveAndSendMtprotoMessage(
       if ((att.type === 'document' || att.type === 'audio' || att.type === 'video') && safeFileName) {
         attributes.push(new Api.DocumentAttributeFilename({ fileName: safeFileName }));
       }
-      await client.sendFile(peer, {
+      const sentFileMsg: any = await client.sendFile(peer, {
         file: filePayload,
         ...(caption && att.type !== 'sticker' ? { caption } : {}),
         voiceNote: att.type === 'voice',
@@ -6254,9 +6278,10 @@ async function resolveAndSendMtprotoMessage(
         supportsStreaming: att.type === 'video',
         ...(attributes.length > 0 ? { attributes } : {}),
       });
-      return;
+      return sentFileMsg?.id !== undefined && sentFileMsg?.id !== null ? String(sentFileMsg.id) : undefined;
     }
-    await client.sendMessage(peer, { message: text });
+    const sentMsg: any = await client.sendMessage(peer, { message: text });
+    return sentMsg?.id !== undefined && sentMsg?.id !== null ? String(sentMsg.id) : undefined;
   };
 
   const cleanPhone = normalizePhoneE164(target.phoneNumber || '', target.defaultCountryCode);
@@ -6296,11 +6321,11 @@ async function resolveAndSendMtprotoMessage(
   // 1. Prefer @username when available (zero contact import needed -> far lower PEER_FLOOD risk)
   if (cleanUsername) {
     try {
-      await executeTelegramRequestWithBackoff(
+      const sentId = await executeTelegramRequestWithBackoff(
         () => sendToPeer(`@${cleanUsername}`),
         { ...backoffOpts, operation: `sendMessage(@${cleanUsername})` }
       );
-      return { ok: true, telegramUsername: cleanUsername };
+      return { ok: true, telegramUsername: cleanUsername, ...(sentId ? { messageId: sentId } : {}) };
     } catch (err: any) {
       if (isTelegramFatalSessionError(err) || isTelegramPeerFloodError(err) || parseTelegramFloodWaitSeconds(err) !== null) {
         throw err;
@@ -6315,7 +6340,7 @@ async function resolveAndSendMtprotoMessage(
     let discoveredUnameFromUid: string | undefined;
     let discoveredNameFromUid: string | undefined;
     try {
-      await executeTelegramRequestWithBackoff(
+      const sentId = await executeTelegramRequestWithBackoff(
         async () => {
           const cachePeerKey = `${options?.sessionId || 'any'}:${numericUid}`;
           let peer: any = discoveredInputPeerCache.get(cachePeerKey);
@@ -6354,7 +6379,7 @@ async function resolveAndSendMtprotoMessage(
               }
             }
           }
-          await sendToPeer(peer);
+          return await sendToPeer(peer);
         },
         { ...backoffOpts, operation: `sendMessage(uid:${numericUid})` }
       );
@@ -6363,6 +6388,7 @@ async function resolveAndSendMtprotoMessage(
         telegramUid: numericUid,
         telegramUsername: discoveredUnameFromUid,
         telegramName: discoveredNameFromUid,
+        ...(sentId ? { messageId: sentId } : {}),
       };
     } catch (err: any) {
       if (isTelegramFatalSessionError(err) || isTelegramPeerFloodError(err) || parseTelegramFloodWaitSeconds(err) !== null) {
@@ -6375,14 +6401,14 @@ async function resolveAndSendMtprotoMessage(
   // 3. Try resolving phone directly from Telegram session cache before network lookup
   if (cleanPhone && isValidE164Phone(cleanPhone)) {
     try {
-      await executeTelegramRequestWithBackoff(
+      const sentId = await executeTelegramRequestWithBackoff(
         async () => {
           const cachedEntity = await client.getInputEntity(cleanPhone);
-          await sendToPeer(cachedEntity);
+          return await sendToPeer(cachedEntity);
         },
         { ...backoffOpts, operation: `sendMessage(cached:${cleanPhone})` }
       );
-      return { ok: true };
+      return { ok: true, ...(sentId ? { messageId: sentId } : {}) };
     } catch (err: any) {
       if (isTelegramFatalSessionError(err) || isTelegramPeerFloodError(err) || parseTelegramFloodWaitSeconds(err) !== null) {
         throw err;
@@ -6408,11 +6434,11 @@ async function resolveAndSendMtprotoMessage(
                 accessHash: resolvedUser.accessHash,
               })
             : resolvedUser;
-        await executeTelegramRequestWithBackoff(
+        const sentId = await executeTelegramRequestWithBackoff(
           () => sendToPeer(resolvedPeer),
           { ...backoffOpts, operation: `sendMessage(resolved:${cleanPhone})` }
         );
-        return { ok: true, telegramUid: uidStr, telegramUsername: unameStr };
+        return { ok: true, telegramUid: uidStr, telegramUsername: unameStr, ...(sentId ? { messageId: sentId } : {}) };
       }
     } catch (err: any) {
       if (isTelegramFatalSessionError(err) || isTelegramPeerFloodError(err) || parseTelegramFloodWaitSeconds(err) !== null) {
@@ -6503,11 +6529,11 @@ async function resolveAndSendMtprotoMessage(
         : importedUserId;
 
     try {
-      await executeTelegramRequestWithBackoff(
+      const sentId = await executeTelegramRequestWithBackoff(
         () => sendToPeer(targetPeer),
         { ...backoffOpts, operation: `sendMessage(imported:${cleanPhone})` }
       );
-      return { ok: true, telegramUid: discoveredUid, telegramUsername: discoveredUsername };
+      return { ok: true, telegramUid: discoveredUid, telegramUsername: discoveredUsername, ...(sentId ? { messageId: sentId } : {}) };
     } finally {
       if (options?.cleanupImportedContact) {
         try {
@@ -7879,10 +7905,8 @@ function materializeChatAttachment(att?: NormalizedChatAttachment): NormalizedCh
 }
 
 function resolvePublicBaseUrl(req?: Request): string {
-  const configured = String(process.env.PUBLIC_APP_URL || process.env.APP_URL || '')
-    .trim()
-    .replace(/\/+$/, '');
-  if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(configured)) {
+  const configured = getConfiguredPublicBaseUrl();
+  if (configured) {
     return configured;
   }
   if (!req) return '';
@@ -8056,6 +8080,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     platformConnectionId: requestedConnectionId,
     botToken,
     telegramChatId,
+    allowFallbackLine,
     moderatorId,
     moderatorName,
   } = req.body || {};
@@ -8102,7 +8127,39 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   const resolvedUid = String(telegramUid || crmContact?.telegramUid || rawUidFromSyntheticPhone || '')
     .replace(/^tg_/, '')
     .trim();
-  const preferredSessionId = initialSessionId || crmContact?.initialSessionId;
+  // Derive the exact pinned line/number from contact record OR most recent message in this thread (preferring inbound customer messages)
+  const existingThreadMsgs = contactId ? crmStore.chats[String(contactId)] || [] : [];
+  const lastInboundWithLine = [...existingThreadMsgs]
+    .reverse()
+    .find((m) => m.sender === 'contact' && (m.connectionId || m.sessionId));
+  const lastAnyWithLine = [...existingThreadMsgs]
+    .reverse()
+    .find((m) => m.connectionId || m.sessionId);
+  const threadPinnedLineId = String(
+    lastInboundWithLine?.connectionId ||
+      lastInboundWithLine?.sessionId ||
+      lastAnyWithLine?.connectionId ||
+      lastAnyWithLine?.sessionId ||
+      ''
+  ).trim();
+  const threadPinnedLineLabel = String(
+    lastInboundWithLine?.connectionLabel ||
+      lastInboundWithLine?.sessionLabel ||
+      lastAnyWithLine?.connectionLabel ||
+      lastAnyWithLine?.sessionLabel ||
+      ''
+  ).trim();
+  const isStrictLineLocked = allowFallbackLine !== true;
+  const preferredSessionId = String(
+    crmContact?.initialSessionId ||
+      crmContact?.platformConnectionId ||
+      threadPinnedLineId ||
+      initialSessionId ||
+      requestedConnectionId ||
+      ''
+  ).trim() || undefined;
+  const preferredLineLabel =
+    crmContact?.platformConnectionLabel || threadPinnedLineLabel || preferredSessionId || 'assigned line';
 
   const ensureCrmContactPersisted = (
     replyPlatform: string,
@@ -8111,8 +8168,25 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   ): CrmContact | undefined => {
     if (crmContact) return crmContact;
     if (!contactId) return undefined;
-    const nowIso = new Date().toISOString();
     const safePlat = normalizeSocialChannel(replyPlatform) || 'telegram';
+    const existingDup = findMatchingCrmContact({
+      senderId: resolvedUid || undefined,
+      senderUsername: resolvedUsername || undefined,
+      senderPhone: resolvedPhone || rawPhone || undefined,
+      platform: safePlat,
+    });
+    if (existingDup) {
+      crmContact = existingDup;
+      if (connId && !crmContact.platformConnectionId) {
+        crmContact.platformConnectionId = connId;
+        crmContact.platformConnectionLabel = connLabel;
+      }
+      if (preferredSessionId && !crmContact.initialSessionId) {
+        crmContact.initialSessionId = preferredSessionId;
+      }
+      return crmContact;
+    }
+    const nowIso = new Date().toISOString();
     const created: CrmContact = {
       id: String(contactId),
       name:
@@ -8152,7 +8226,12 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   const persistAgentReply = (
     usedSessionId?: string,
     usedSessionLabel?: string,
-    platformMeta?: { platform?: string; connectionId?: string; connectionLabel?: string },
+    platformMeta?: {
+      platform?: string;
+      connectionId?: string;
+      connectionLabel?: string;
+      externalMessageId?: string;
+    },
     statusOverride: 'sent' | 'delivered' = 'delivered'
   ): CrmChatMessage | undefined => {
     if (!contactId) return undefined;
@@ -8174,6 +8253,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       text: safeText,
       timestamp: new Date().toTimeString().slice(0, 8),
       createdAtMs: Date.now(),
+      ...(platformMeta?.externalMessageId ? { externalMessageId: platformMeta.externalMessageId } : {}),
       status: statusOverride,
       sessionId: usedSessionId || preferredSessionId,
       sessionLabel: usedSessionLabel || ub?.label || tl?.label,
@@ -8184,16 +8264,26 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       ...(safeAttachment?.url ? { mediaUrl: safeAttachment.url } : {}),
     };
     const prevList = crmStore.chats[String(contactId)] || [];
-    const existingIdx = clientMessageId
-      ? prevList.findIndex((m) => m.id === String(clientMessageId))
-      : -1;
+    const existingIdx = prevList.findIndex(
+      (m) =>
+        (clientMessageId && m.id === String(clientMessageId)) ||
+        areServerMessagesDuplicate(m, replyMsg)
+    );
     if (existingIdx >= 0) {
       crmStore.chats[String(contactId)] = prevList.map((m, i) =>
-        i === existingIdx ? { ...m, ...replyMsg } : m
+        i === existingIdx
+          ? {
+              ...m,
+              ...replyMsg,
+              id: m.id,
+              externalMessageId: replyMsg.externalMessageId || m.externalMessageId,
+            }
+          : m
       );
     } else {
       crmStore.chats[String(contactId)] = [...prevList, replyMsg];
     }
+    const storedReply = crmStore.chats[String(contactId)][existingIdx >= 0 ? existingIdx : crmStore.chats[String(contactId)].length - 1];
     if (activeContact && activeContact.isArchived) {
       activeContact.isArchived = false;
     }
@@ -8201,17 +8291,18 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     crmStore.contactsExplicitlyCleared = false;
     saveCrmStore();
     broadcastEvent('inbox:new_message', {
-      messageId: replyMsg.id,
+      messageId: storedReply.id,
+      externalMessageId: storedReply.externalMessageId,
       sender: 'agent',
-      senderDisplayName: replyMsg.senderName,
+      senderDisplayName: storedReply.senderName,
       matchedContactId: String(contactId),
       assignedModeratorId: activeContact?.assignedModeratorId || activeContact?.assignedToAgentId,
       contact: activeContact,
-      sessionId: replyMsg.sessionId || replyPlatform,
-      sessionLabel: replyMsg.connectionLabel || replyMsg.sessionLabel || replyPlatform,
+      sessionId: storedReply.sessionId || replyPlatform,
+      sessionLabel: storedReply.connectionLabel || storedReply.sessionLabel || replyPlatform,
       platform: replyPlatform,
-      connectionId: replyMsg.connectionId,
-      connectionLabel: replyMsg.connectionLabel,
+      connectionId: storedReply.connectionId,
+      connectionLabel: storedReply.connectionLabel,
       senderId: activeContact?.telegramUid || String(contactId),
       senderUsername: activeContact?.telegramUsername,
       senderPhone: activeContact?.phoneNumber,
@@ -8237,22 +8328,39 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   const effectiveChannel = rawChannel === 'facebook' ? 'messenger' : rawChannel;
   if (isOmnichannelPlatform(effectiveChannel)) {
     const preferredConnId = String(
-      requestedConnectionId || crmContact?.platformConnectionId || ''
+      requestedConnectionId ||
+        crmContact?.platformConnectionId ||
+        lastInboundWithLine?.connectionId ||
+        lastAnyWithLine?.connectionId ||
+        ''
     ).trim();
-    const candidates = [
-      ...(preferredConnId
-        ? omnichannelStore.connections.filter(
-            (c) => c.id === preferredConnId && c.platform === effectiveChannel && c.status === 'active'
-          )
-        : []),
-      ...omnichannelStore.connections.filter(
-        (c) => c.id !== preferredConnId && c.platform === effectiveChannel && c.status === 'active'
-      ),
-    ];
+    const pinnedOmniExists = preferredConnId
+      ? omnichannelStore.connections.find((c) => c.id === preferredConnId && c.platform === effectiveChannel)
+      : undefined;
+    const candidates =
+      preferredConnId && pinnedOmniExists && isStrictLineLocked
+        ? pinnedOmniExists.status === 'active'
+          ? [pinnedOmniExists]
+          : []
+        : [
+            ...(preferredConnId
+              ? omnichannelStore.connections.filter(
+                  (c) => c.id === preferredConnId && c.platform === effectiveChannel && c.status === 'active'
+                )
+              : []),
+            ...(isStrictLineLocked && preferredConnId
+              ? []
+              : omnichannelStore.connections.filter(
+                  (c) => c.id !== preferredConnId && c.platform === effectiveChannel && c.status === 'active'
+                )),
+          ];
     if (candidates.length === 0) {
       return res.status(400).json({
         success: false,
-        error: `No active ${effectiveChannel.toUpperCase()} account connected. Connect or activate your ${effectiveChannel.toUpperCase()} account under Integrations.`,
+        error:
+          preferredConnId && isStrictLineLocked
+            ? `This chat is locked to "${pinnedOmniExists?.label || preferredLineLabel}" so replies come from the same number. That line is currently inactive or disconnected — reconnect it in Integrations instead of switching numbers.`
+            : `No active ${effectiveChannel.toUpperCase()} account connected. Connect or activate your ${effectiveChannel.toUpperCase()} account under Integrations.`,
       });
     }
     let lastOmniErr = 'Failed to deliver via omnichannel connection.';
@@ -8301,6 +8409,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
             platform: effectiveChannel,
             connectionId: conn.id,
             connectionLabel: conn.label,
+            externalMessageId: outcome.externalMessageId,
           },
           isSimulated ? 'sent' : 'delivered'
         );
@@ -8342,12 +8451,23 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     crmContact?.customFields?.botChatId ||
     cleanNumericUidFast ||
     (resolvedUsername ? `@${resolvedUsername}` : '');
+  const pinnedTelethonObj = preferredSessionId
+    ? telethonStore.sessions.find((s) => s.id === preferredSessionId)
+    : undefined;
+  const pinnedUbObj = preferredSessionId
+    ? multiStore.userbots.find((u) => u.id === preferredSessionId)
+    : undefined;
+  const isPinnedToBot = Boolean(preferredSessionId && preferredSessionId.startsWith('bot_'));
+  const isPinnedToMtproto = Boolean(pinnedUbObj || preferredSessionId === 'mtproto_active');
+  const isPinnedToTelethon = Boolean(pinnedTelethonObj);
   const preferBotApiFirst = Boolean(
     useBotTokenFast &&
       effectiveBotChatIdFast &&
-      (Boolean(telegramChatId) ||
-        Boolean(crmContact?.customFields?.botChatId) ||
-        String(preferredSessionId || '').startsWith('bot_'))
+      !isPinnedToMtproto &&
+      !isPinnedToTelethon &&
+      (isPinnedToBot ||
+        Boolean(telegramChatId) ||
+        Boolean(crmContact?.customFields?.botChatId))
   );
 
   const attemptTelegramBotSend = async (): Promise<{ ok: true; payload: any } | { ok: false; error: string }> => {
@@ -8440,6 +8560,9 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
         const botConnLabel = activeBotSlotFast?.botUsername
           ? `@${activeBotSlotFast.botUsername}`
           : activeBotSlotFast?.label || 'Telegram Bot API';
+        const botExtId = data.result?.message_id
+          ? `tgbot_${botConnId}_${target}_${data.result.message_id}`
+          : undefined;
         const savedMsg = persistAgentReply(
           botConnId,
           botConnLabel,
@@ -8447,6 +8570,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
             platform: 'telegram',
             connectionId: botConnId,
             connectionLabel: botConnLabel,
+            externalMessageId: botExtId,
           },
           'delivered'
         );
@@ -8483,37 +8607,55 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
 
   autoRecoverUserbotCooldowns();
 
-  // Build ordered MTProto session candidates: preferred thread session first, then active healthy pool
+  // Build ordered MTProto session candidates: strictly keep pinned line/number unless allowFallbackLine === true
   const candidateSessions: StoredUserbotSession[] = [];
-  if (preferredSessionId) {
-    const exact = multiStore.userbots.find(
-      (u) =>
-        u.id === preferredSessionId &&
-        u.spambotStatus !== 'banned' &&
-        (u.healthStatus === 'active' || Boolean(liveClients.get(u.id)?.connected))
-    );
-    if (exact) candidateSessions.push(exact);
-  }
-  for (const ub of multiStore.userbots) {
-    if (
-      ub.id !== preferredSessionId &&
-      ub.healthStatus === 'active' &&
-      ub.spambotStatus !== 'banned' &&
-      ub.spambotStatus !== 'limited' &&
-      (isLikelyValidStringSession(ub.sessionString) || Boolean(liveClients.get(ub.id)?.connected))
-    ) {
-      candidateSessions.push(ub);
+  if (!isPinnedToTelethon && !isPinnedToBot) {
+    if (pinnedUbObj) {
+      if (
+        pinnedUbObj.spambotStatus !== 'banned' &&
+        (pinnedUbObj.healthStatus === 'active' || Boolean(liveClients.get(pinnedUbObj.id)?.connected))
+      ) {
+        candidateSessions.push(pinnedUbObj);
+      }
+      if (!isStrictLineLocked) {
+        for (const ub of multiStore.userbots) {
+          if (
+            ub.id !== pinnedUbObj.id &&
+            ub.healthStatus === 'active' &&
+            ub.spambotStatus !== 'banned' &&
+            ub.spambotStatus !== 'limited' &&
+            (isLikelyValidStringSession(ub.sessionString) || Boolean(liveClients.get(ub.id)?.connected))
+          ) {
+            candidateSessions.push(ub);
+          }
+        }
+      }
+    } else if (preferredSessionId !== 'mtproto_active') {
+      for (const ub of multiStore.userbots) {
+        if (
+          ub.healthStatus === 'active' &&
+          ub.spambotStatus !== 'banned' &&
+          ub.spambotStatus !== 'limited' &&
+          (isLikelyValidStringSession(ub.sessionString) || Boolean(liveClients.get(ub.id)?.connected))
+        ) {
+          candidateSessions.push(ub);
+        }
+      }
     }
   }
 
-  const preferredUbObj = preferredSessionId
-    ? multiStore.userbots.find((u) => u.id === preferredSessionId)
-    : undefined;
+  const preferredUbObj = pinnedUbObj;
   if (
     preferredUbObj &&
     (preferredUbObj.healthStatus === 'auth_key_unregistered' || preferredUbObj.healthStatus === 'user_deactivated')
   ) {
     lastMtprotoError = lastMtprotoError || `${preferredUbObj.label} (${preferredUbObj.phone}) is ${preferredUbObj.healthStatus.replace(/_/g, ' ')}.`;
+  }
+  if (isStrictLineLocked && isPinnedToMtproto && pinnedUbObj && candidateSessions.length === 0) {
+    return res.status(400).json({
+      success: false,
+      error: `This chat is linked to ${pinnedUbObj.label} (${pinnedUbObj.phone}). That number is currently unavailable (${pinnedUbObj.healthStatus.replace(/_/g, ' ')}). Replies will not be sent from a different number automatically.`,
+    });
   }
 
   for (const candidate of candidateSessions) {
@@ -8542,6 +8684,11 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
             crmContact.initialSessionId = candidate.id;
             crmUpdated = true;
           }
+          if (!crmContact.platformConnectionId) {
+            crmContact.platformConnectionId = candidate.id;
+            crmContact.platformConnectionLabel = candidate.label;
+            crmUpdated = true;
+          }
           if (outcome.telegramUid && (!crmContact.telegramUid || crmContact.telegramUid.startsWith('tg_'))) {
             crmContact.telegramUid = outcome.telegramUid;
             crmUpdated = true;
@@ -8557,7 +8704,12 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
           if (crmUpdated) saveCrmStore();
         }
         saveMultiStore();
-        const savedMsg = persistAgentReply(candidate.id, candidate.label);
+        const savedMsg = persistAgentReply(candidate.id, candidate.label, {
+          platform: 'telegram',
+          connectionId: candidate.id,
+          connectionLabel: candidate.label,
+          externalMessageId: outcome.messageId ? `tg_${candidate.id}_${outcome.messageId}` : undefined,
+        });
         return res.json({
           success: true,
           deliveredLive: true,
@@ -8601,8 +8753,26 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     }
   }
 
-  // Fallback to active legacy GramJS client if connected and not already tried
-  if (activeClient && activeClient.connected && !candidateSessions.some((c) => liveClients.get(c.id) === activeClient)) {
+  // Fallback to active legacy GramJS client only if not strictly locked to another number/line
+  if (
+    isStrictLineLocked &&
+    isPinnedToMtproto &&
+    pinnedUbObj &&
+    lastMtprotoError
+  ) {
+    return res.status(400).json({
+      success: false,
+      error: `Failed to send from pinned line ${pinnedUbObj.label} (${pinnedUbObj.phone}): ${lastMtprotoError}. Replies will not be switched to another number automatically.`,
+    });
+  }
+  if (
+    !isPinnedToTelethon &&
+    !isPinnedToBot &&
+    !(isStrictLineLocked && pinnedUbObj) &&
+    activeClient &&
+    activeClient.connected &&
+    !candidateSessions.some((c) => liveClients.get(c.id) === activeClient)
+  ) {
     try {
       if (await activeClient.isUserAuthorized()) {
         const outcome = await resolveAndSendMtprotoMessage(
@@ -8619,7 +8789,13 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
           { maxAutoFloodWaitSec: 8, ...(safeAttachment ? { attachment: safeAttachment } : {}) }
         );
         if (outcome.ok) {
-          const savedMsg = persistAgentReply(preferredSessionId || 'mtproto_active', sessionData.phone || 'MTProto Active');
+          const activeSessId = preferredSessionId || 'mtproto_active';
+          const savedMsg = persistAgentReply(activeSessId, sessionData.phone || 'MTProto Active', {
+            platform: 'telegram',
+            connectionId: activeSessId,
+            connectionLabel: sessionData.phone || 'MTProto Active',
+            externalMessageId: outcome.messageId ? `tg_${activeSessId}_${outcome.messageId}` : undefined,
+          });
           return res.json({
             success: true,
             deliveredLive: true,
@@ -8652,7 +8828,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
     ? `@${resolvedUsername}`
     : cleanNumericUid || validFallbackPhone;
 
-  if (telethonPrimaryTarget && telethonStore.sessions.length > 0) {
+  if (telethonPrimaryTarget && telethonStore.sessions.length > 0 && !isPinnedToBot && !(isStrictLineLocked && isPinnedToMtproto)) {
     let telethonMediaPayload: {
       mediaPath: string;
       mediaType: ChatAttachmentType;
@@ -8677,10 +8853,15 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       };
     }
 
-    const orderedTelethon = [
-      ...telethonStore.sessions.filter((s) => s.isConnected),
-      ...telethonStore.sessions.filter((s) => !s.isConnected),
-    ];
+    // Strictly respect pinned Telethon session / phone number first!
+    const orderedTelethon =
+      pinnedTelethonObj && isStrictLineLocked
+        ? [pinnedTelethonObj]
+        : [
+            ...(pinnedTelethonObj ? [pinnedTelethonObj] : []),
+            ...telethonStore.sessions.filter((s) => s.id !== pinnedTelethonObj?.id && s.isConnected),
+            ...telethonStore.sessions.filter((s) => s.id !== pinnedTelethonObj?.id && !s.isConnected),
+          ];
     for (const tlSess of orderedTelethon) {
       // Avoid sending from the customer's own account to themselves if both accounts happen to be the same UID
       if (cleanNumericUid && tlSess.account?.id && String(tlSess.account.id) === cleanNumericUid) {
@@ -8704,6 +8885,15 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       if (tlRes?.success) {
         if (crmContact) {
           let crmUpdated = false;
+          if (!crmContact.initialSessionId) {
+            crmContact.initialSessionId = tlSess.id;
+            crmUpdated = true;
+          }
+          if (!crmContact.platformConnectionId) {
+            crmContact.platformConnectionId = tlSess.id;
+            crmContact.platformConnectionLabel = tlSess.label;
+            crmUpdated = true;
+          }
           if (tlRes.resolvedUserId && (!crmContact.telegramUid || crmContact.telegramUid.startsWith('tg_'))) {
             crmContact.telegramUid = String(tlRes.resolvedUserId);
             crmUpdated = true;
@@ -8714,7 +8904,12 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
           }
           if (crmUpdated) saveCrmStore();
         }
-        const savedMsg = persistAgentReply(tlSess.id, tlSess.label);
+        const savedMsg = persistAgentReply(tlSess.id, tlSess.label, {
+          platform: 'telegram',
+          connectionId: tlSess.id,
+          connectionLabel: tlSess.label,
+          externalMessageId: tlRes.messageId ? `tl_${tlSess.id}_${tlRes.messageId}` : undefined,
+        });
         return res.json({
           success: true,
           deliveredLive: true,
@@ -8732,10 +8927,21 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       }
       lastMtprotoError = lastMtprotoError || tlRes?.error || 'Telethon send failed.';
     }
+    if (isStrictLineLocked && pinnedTelethonObj) {
+      return res.status(400).json({
+        success: false,
+        error: `This chat is linked to Telethon line "${pinnedTelethonObj.label}". Delivery failed (${lastMtprotoError || 'session offline'}) and will not be switched to another number automatically.`,
+      });
+    }
   }
 
-  // Fallback to Telegram Bot API if botToken & chatId/uid/username exist (and not already tried)
-  if (!botApiAlreadyTried && useBotTokenFast && effectiveBotChatIdFast) {
+  // Fallback to Telegram Bot API only if not strictly pinned to a phone/userbot/Telethon line
+  if (
+    !botApiAlreadyTried &&
+    !(isStrictLineLocked && (isPinnedToMtproto || isPinnedToTelethon)) &&
+    useBotTokenFast &&
+    effectiveBotChatIdFast
+  ) {
     const botFallbackOutcome = await attemptTelegramBotSend();
     if (botFallbackOutcome.ok) {
       return res.json(botFallbackOutcome.payload);
@@ -12507,6 +12713,7 @@ async function processSingleTelegramBotUpdate(
       inboxRecorded = true;
       broadcastEvent('inbox:new_message', {
         messageId: botInboxMsg.id,
+        externalMessageId: botInboxMsg.externalMessageId,
         sender: 'contact',
         matchedContactId: botInboxContact.id,
         assignedModeratorId: botInboxContact.assignedModeratorId,
@@ -12777,6 +12984,7 @@ async function syncTelethonSessionsOnce(options?: {
           syncedCount += 1;
           broadcastEvent('inbox:new_message', {
             messageId: outcome.message.id,
+            externalMessageId: outcome.message.externalMessageId,
             sender: outcome.message.sender,
             matchedContactId: outcome.contact.id,
             assignedModeratorId: outcome.contact.assignedModeratorId,
@@ -15417,7 +15625,7 @@ app.get(['/telepulse-crm.zip', '/api/download-plugin'], (req: Request, res: Resp
 // Enterprise Authentication, Signup Queue & Strict RBAC
 // ==========================================
 const AUTH_STORE_PATH = path.resolve(process.cwd(), '.telepulse-auth.json');
-const AUTHORIZED_ADMIN_EMAIL = (process.env.ADMIN_GOOGLE_EMAIL || 'hidden25soul@gmail.com').trim().toLowerCase();
+const AUTHORIZED_ADMIN_EMAIL = getAuthorizedAdminEmail();
 
 type AuthRole = 'super_admin' | 'admin' | 'editor' | 'moderator' | 'member';
 
@@ -16769,7 +16977,7 @@ app.post('/api/auth/bootstrap-admin', authRateLimiter, async (req: Request, res:
     }
 
     const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
-    if (!fbUser.emailVerified || verifiedEmail !== AUTHORIZED_ADMIN_EMAIL) {
+    if (!AUTHORIZED_ADMIN_EMAIL || !fbUser.emailVerified || verifiedEmail !== AUTHORIZED_ADMIN_EMAIL) {
       return res.status(403).json({
         success: false,
         error: 'Only the authorized Google AI Studio Administrator account can configure Admin credentials.',
@@ -18055,9 +18263,225 @@ interface CrmContact {
   initialSessionId?: string;
   customFields?: Record<string, string>;
   notes?: string;
+  ipAddress?: string;
+  country?: string;
+  countryCode?: string;
+  countryFlag?: string;
+  city?: string;
+  region?: string;
+  isp?: string;
+  realName?: string;
+  locationSource?: 'ip' | 'phone' | 'ip+phone' | 'manual';
   isArchived?: boolean;
   archivedAt?: string;
   createdAt: string;
+}
+
+// GeoIP cache & iso2ToFlag are now provided by ./server/geoip
+
+const SERVER_PHONE_COUNTRY_PREFIXES: Array<{ dial: string; country: string; code: string }> = [
+  { dial: '+880', country: 'Bangladesh', code: 'BD' },
+  { dial: '+971', country: 'United Arab Emirates', code: 'AE' },
+  { dial: '+966', country: 'Saudi Arabia', code: 'SA' },
+  { dial: '+974', country: 'Qatar', code: 'QA' },
+  { dial: '+965', country: 'Kuwait', code: 'KW' },
+  { dial: '+968', country: 'Oman', code: 'OM' },
+  { dial: '+973', country: 'Bahrain', code: 'BH' },
+  { dial: '+977', country: 'Nepal', code: 'NP' },
+  { dial: '+855', country: 'Cambodia', code: 'KH' },
+  { dial: '+852', country: 'Hong Kong', code: 'HK' },
+  { dial: '+886', country: 'Taiwan', code: 'TW' },
+  { dial: '+234', country: 'Nigeria', code: 'NG' },
+  { dial: '+254', country: 'Kenya', code: 'KE' },
+  { dial: '+380', country: 'Ukraine', code: 'UA' },
+  { dial: '+351', country: 'Portugal', code: 'PT' },
+  { dial: '+353', country: 'Ireland', code: 'IE' },
+  { dial: '+358', country: 'Finland', code: 'FI' },
+  { dial: '+91', country: 'India', code: 'IN' },
+  { dial: '+92', country: 'Pakistan', code: 'PK' },
+  { dial: '+94', country: 'Sri Lanka', code: 'LK' },
+  { dial: '+90', country: 'Turkey', code: 'TR' },
+  { dial: '+44', country: 'United Kingdom', code: 'GB' },
+  { dial: '+49', country: 'Germany', code: 'DE' },
+  { dial: '+33', country: 'France', code: 'FR' },
+  { dial: '+34', country: 'Spain', code: 'ES' },
+  { dial: '+39', country: 'Italy', code: 'IT' },
+  { dial: '+31', country: 'Netherlands', code: 'NL' },
+  { dial: '+60', country: 'Malaysia', code: 'MY' },
+  { dial: '+65', country: 'Singapore', code: 'SG' },
+  { dial: '+62', country: 'Indonesia', code: 'ID' },
+  { dial: '+63', country: 'Philippines', code: 'PH' },
+  { dial: '+66', country: 'Thailand', code: 'TH' },
+  { dial: '+84', country: 'Vietnam', code: 'VN' },
+  { dial: '+61', country: 'Australia', code: 'AU' },
+  { dial: '+81', country: 'Japan', code: 'JP' },
+  { dial: '+82', country: 'South Korea', code: 'KR' },
+  { dial: '+86', country: 'China', code: 'CN' },
+  { dial: '+55', country: 'Brazil', code: 'BR' },
+  { dial: '+52', country: 'Mexico', code: 'MX' },
+  { dial: '+20', country: 'Egypt', code: 'EG' },
+  { dial: '+27', country: 'South Africa', code: 'ZA' },
+  { dial: '+1', country: 'United States / Canada', code: 'US' },
+  { dial: '+7', country: 'Russia / Kazakhstan', code: 'RU' },
+].sort((a, b) => b.dial.length - a.dial.length);
+
+function resolveServerCountryFromPhone(phone?: string): { country: string; countryCode: string; countryFlag: string } | null {
+  const raw = String(phone || '').trim();
+  if (!raw || raw.startsWith('+tg') || raw.includes('@')) return null;
+  const clean = raw.startsWith('00') ? `+${raw.slice(2).replace(/\D/g, '')}` : raw.startsWith('+') ? `+${raw.slice(1).replace(/\D/g, '')}` : '';
+  if (!clean || clean.length < 7) return null;
+  for (const row of SERVER_PHONE_COUNTRY_PREFIXES) {
+    if (clean.startsWith(row.dial)) {
+      return { country: row.country, countryCode: row.code, countryFlag: iso2ToFlag(row.code) };
+    }
+  }
+  return null;
+}
+
+// isPublicIpAddress is now provided by ./server/geoip
+
+function normalizeServerMediaDedupText(text?: string): string {
+  const raw = String(text ?? '').trim();
+  if (!raw) return '';
+  if (
+    /^\[(attachment|photo|image|video|audio|voice|voice note|voice message|gif|animation|sticker|document|media|media attachment|file)(\s*[:\-].*)?\]$/i.test(
+      raw
+    )
+  ) {
+    return '__MEDIA_PLACEHOLDER__';
+  }
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function extractServerExternalNumericKey(extId?: string): string {
+  const raw = String(extId || '').trim();
+  if (!raw) return '';
+  const tgMatch = raw.match(/^(?:tg|tl|tgbot)_[^_]+_(\d+)$/);
+  if (tgMatch) return `tgnum:${tgMatch[1]}`;
+  return raw;
+}
+
+function areServerMessagesDuplicate(a: Partial<CrmChatMessage>, b: Partial<CrmChatMessage>): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.externalMessageId && b.externalMessageId) {
+    if (a.externalMessageId === b.externalMessageId) return true;
+    const ka = extractServerExternalNumericKey(a.externalMessageId);
+    const kb = extractServerExternalNumericKey(b.externalMessageId);
+    if (ka && kb && ka === kb && a.sender === b.sender) return true;
+  }
+  if (a.sender !== b.sender) return false;
+  const ta = typeof a.createdAtMs === 'number' && a.createdAtMs > 0 ? a.createdAtMs : 0;
+  const tb = typeof b.createdAtMs === 'number' && b.createdAtMs > 0 ? b.createdAtMs : 0;
+  const hasBothTimes = ta > 0 && tb > 0;
+  const diffMs = hasBothTimes ? Math.abs(ta - tb) : 0;
+
+  const attA = a.attachment;
+  const attB = b.attachment;
+  const hasMediaA = Boolean(attA || a.mediaUrl);
+  const hasMediaB = Boolean(attB || b.mediaUrl);
+  const normA = normalizeServerMediaDedupText(a.text);
+  const normB = normalizeServerMediaDedupText(b.text);
+
+  if (hasMediaA && hasMediaB) {
+    const urlA = attA?.url || a.mediaUrl || '';
+    const urlB = attB?.url || b.mediaUrl || '';
+    if (urlA && urlB && urlA === urlB && !urlA.startsWith('data:') && (!hasBothTimes || diffMs < 300_000)) {
+      return true;
+    }
+    const typeA = String(attA?.type || '').toLowerCase();
+    const typeB = String(attB?.type || '').toLowerCase();
+    const nameA = String(attA?.name || '').trim().toLowerCase();
+    const nameB = String(attB?.name || '').trim().toLowerCase();
+    const sameType = !typeA || !typeB || typeA === typeB;
+    const sameName = Boolean(nameA && nameB && nameA === nameB);
+    const sameCaption =
+      normA === normB ||
+      normA === '' ||
+      normB === '' ||
+      normA === '__MEDIA_PLACEHOLDER__' ||
+      normB === '__MEDIA_PLACEHOLDER__';
+    if (sameType && sameName && sameCaption && (!hasBothTimes || diffMs < 180_000)) {
+      return true;
+    }
+    const isAutoRenamedType = ['voice', 'photo', 'video', 'gif', 'sticker', 'audio'].includes(typeA || typeB);
+    if (
+      isAutoRenamedType &&
+      sameType &&
+      sameCaption &&
+      hasBothTimes &&
+      diffMs < (a.sender === 'agent' ? 180_000 : 25_000)
+    ) {
+      return true;
+    }
+  }
+
+  if (!hasMediaA && !hasMediaB && normA && normA !== '__MEDIA_PLACEHOLDER__' && normA === normB) {
+    const windowMs = a.sender === 'agent' ? 180_000 : 12_000;
+    if (hasBothTimes && diffMs < windowMs) {
+      if (a.sender === 'agent' && (!a.externalMessageId || !b.externalMessageId)) return true;
+      if (!a.externalMessageId && !b.externalMessageId && diffMs < 5_000) return true;
+    }
+  }
+  return false;
+}
+
+function deduplicateThreadMessages(list: CrmChatMessage[]): { messages: CrmChatMessage[]; removed: number } {
+  if (!Array.isArray(list) || list.length <= 1) return { messages: list || [], removed: 0 };
+  const out: CrmChatMessage[] = [];
+  let removed = 0;
+  for (const msg of list) {
+    if (!msg) continue;
+    const idx = out.findIndex((existing) => areServerMessagesDuplicate(existing, msg));
+    if (idx === -1) {
+      out.push(msg);
+    } else {
+      removed += 1;
+      const prev = out[idx];
+      const bestUrl =
+        (prev.attachment?.url && !prev.attachment.url.startsWith('data:') ? prev.attachment.url : '') ||
+        (msg.attachment?.url && !msg.attachment.url.startsWith('data:') ? msg.attachment.url : '') ||
+        prev.attachment?.url ||
+        msg.attachment?.url;
+      const rank = (s: CrmChatMessage['status']) => (s === 'read' ? 3 : s === 'delivered' ? 2 : 1);
+      out[idx] = {
+        ...msg,
+        ...prev,
+        id: prev.id,
+        status: rank(msg.status) >= rank(prev.status) ? msg.status : prev.status,
+        externalMessageId: prev.externalMessageId || msg.externalMessageId,
+        createdAtMs: prev.createdAtMs || msg.createdAtMs,
+        text:
+          normalizeServerMediaDedupText(prev.text) === '__MEDIA_PLACEHOLDER__' &&
+          normalizeServerMediaDedupText(msg.text) !== '__MEDIA_PLACEHOLDER__' &&
+          msg.text
+            ? msg.text
+            : prev.text || msg.text,
+        mediaUrl: (prev.mediaUrl && !prev.mediaUrl.startsWith('data:') ? prev.mediaUrl : undefined) || msg.mediaUrl || prev.mediaUrl,
+        attachment:
+          prev.attachment || msg.attachment
+            ? {
+                ...(msg.attachment || prev.attachment!),
+                ...(prev.attachment || {}),
+                ...(bestUrl ? { url: bestUrl } : {}),
+              }
+            : undefined,
+      };
+    }
+  }
+  return { messages: out, removed };
+}
+
+function deduplicateAllCrmChats(): number {
+  let totalRemoved = 0;
+  for (const [cid, list] of Object.entries(crmStore.chats || {})) {
+    const res = deduplicateThreadMessages(list);
+    if (res.removed > 0) {
+      crmStore.chats[cid] = res.messages;
+      totalRemoved += res.removed;
+    }
+  }
+  return totalRemoved;
 }
 
 interface CrmChatMessage {
@@ -18191,6 +18615,146 @@ function normalizeSocialChannel(raw?: string): string {
   return s === 'facebook' ? 'messenger' : s;
 }
 
+const SERVER_PLAT_UID_PREFIX_RX =
+  /^(tg|telegram|wa|whatsapp|vb|viber|ig|instagram|fb|facebook|messenger|tt|tiktok|sc|snapchat|tn|textnow|gv|google_voice|sms|platform)_+/i;
+
+function getServerContactIdentityKeys(c: Partial<CrmContact>): string[] {
+  const keys = new Set<string>();
+  const rawPhone = String(c.phoneNumber || '').trim();
+  if (/^\+tg\d{4,}$/i.test(rawPhone)) {
+    keys.add(`uid:${rawPhone.slice(3).toLowerCase()}`);
+  } else {
+    const digits = normalizePhoneDigitsOnly(rawPhone);
+    if (digits.length >= 7 && !/^0+$/.test(digits)) {
+      keys.add(`phone:${digits}`);
+      if (digits.length >= 9) keys.add(`phonesuf:${digits.slice(-9)}`);
+    }
+  }
+  const handle = String(c.telegramUsername || c.customFields?.handle || '')
+    .replace(/^@+/, '')
+    .trim()
+    .toLowerCase();
+  if (handle && handle.length >= 2 && !/\s/.test(handle)) {
+    keys.add(`user:${handle}`);
+  }
+  for (const rawUid of [c.telegramUid, c.customFields?.platformId, c.customFields?.botChatId]) {
+    const uid = String(rawUid || '').trim().replace(SERVER_PLAT_UID_PREFIX_RX, '').replace(/^\+tg/i, '').trim().toLowerCase();
+    if (uid && uid.length >= 4) keys.add(`uid:${uid}`);
+  }
+  const email = String(c.email || c.customFields?.email || '').trim().toLowerCase();
+  if (email && email.includes('@') && email.includes('.')) {
+    keys.add(`email:${email}`);
+  }
+  return Array.from(keys);
+}
+
+function mergeServerContactPair(keep: CrmContact, dup: CrmContact): CrmContact {
+  const pick = <T,>(a: T | undefined, b: T | undefined): T | undefined =>
+    a !== undefined && a !== null && String(a).trim() !== '' ? a : b;
+  const kp = String(keep.phoneNumber || '').trim();
+  const dp = String(dup.phoneNumber || '').trim();
+  const bestPhone =
+    kp && !kp.startsWith('+tg') && !kp.startsWith('+0000')
+      ? kp
+      : dp && !dp.startsWith('+tg') && !dp.startsWith('+0000')
+      ? dp
+      : kp || dp;
+  const isGeneric = (n?: string) =>
+    !n || /^(Telegram User|WA Contact|Customer|Unknown|User)\b/i.test(n) || n.startsWith('@') || n.startsWith('+');
+  const bestOpt =
+    keep.optInStatus === 'dnc_suppressed' || dup.optInStatus === 'dnc_suppressed'
+      ? 'dnc_suppressed'
+      : keep.optInStatus === 'opted_out' || dup.optInStatus === 'opted_out'
+      ? 'opted_out'
+      : keep.optInStatus || dup.optInStatus;
+  return {
+    ...dup,
+    ...keep,
+    id: keep.id,
+    name: !isGeneric(keep.name) ? keep.name : !isGeneric(dup.name) ? dup.name : keep.name || dup.name,
+    realName: pick(keep.realName, dup.realName),
+    phoneNumber: bestPhone,
+    email: pick(keep.email, dup.email),
+    telegramUsername: pick(keep.telegramUsername, dup.telegramUsername),
+    telegramUid: keep.telegramUid && !keep.telegramUid.startsWith('tg_') ? keep.telegramUid : dup.telegramUid || keep.telegramUid,
+    telegramAccessHash: pick(keep.telegramAccessHash, dup.telegramAccessHash),
+    hasTelegram: Boolean(keep.hasTelegram || dup.hasTelegram),
+    platform: keep.platform || dup.platform,
+    platformConnectionId: pick(keep.platformConnectionId, dup.platformConnectionId),
+    platformConnectionLabel: pick(keep.platformConnectionLabel, dup.platformConnectionLabel),
+    initialSessionId: pick(keep.initialSessionId, dup.initialSessionId),
+    assignedModeratorId: pick(keep.assignedModeratorId, dup.assignedModeratorId),
+    country: pick(keep.country, dup.country),
+    countryCode: pick(keep.countryCode, dup.countryCode),
+    countryFlag: pick(keep.countryFlag, dup.countryFlag),
+    city: pick(keep.city, dup.city),
+    region: pick(keep.region, dup.region),
+    isp: pick(keep.isp, dup.isp),
+    ipAddress: pick(keep.ipAddress, dup.ipAddress),
+    locationSource: keep.locationSource || dup.locationSource,
+    company: pick(keep.company, dup.company),
+    notes:
+      keep.notes && dup.notes && keep.notes !== dup.notes
+        ? `${keep.notes}\n${dup.notes}`.slice(0, 1000)
+        : keep.notes || dup.notes,
+    tags: Array.from(new Set([...(keep.tags || []), ...(dup.tags || [])].filter(Boolean))),
+    customFields:
+      keep.customFields || dup.customFields ? { ...(dup.customFields || {}), ...(keep.customFields || {}) } : undefined,
+    optInStatus: bestOpt,
+    optOutTimestamp: keep.optOutTimestamp || dup.optOutTimestamp,
+    optOutReason: keep.optOutReason || dup.optOutReason,
+    isArchived: Boolean(keep.isArchived && dup.isArchived),
+    createdAt:
+      (Date.parse(keep.createdAt || '') || Number.MAX_SAFE_INTEGER) <=
+      (Date.parse(dup.createdAt || '') || Number.MAX_SAFE_INTEGER)
+        ? keep.createdAt
+        : dup.createdAt,
+  };
+}
+
+function deduplicateContactListPreservingChats(list: CrmContact[]): { contacts: CrmContact[]; removedIds: string[] } {
+  const kept: CrmContact[] = [];
+  const keyToIdx = new Map<string, number>();
+  const removedIds: string[] = [];
+
+  for (const c of list) {
+    if (!c || !c.id) continue;
+    const keys = getServerContactIdentityKeys(c);
+    let existingIdx: number | undefined;
+    for (const k of keys) {
+      const hit = keyToIdx.get(k);
+      if (hit !== undefined) {
+        existingIdx = hit;
+        break;
+      }
+    }
+    if (existingIdx === undefined) {
+      const idx = kept.length;
+      kept.push(c);
+      for (const k of keys) keyToIdx.set(k, idx);
+    } else {
+      const merged = mergeServerContactPair(kept[existingIdx], c);
+      kept[existingIdx] = merged;
+      for (const k of getServerContactIdentityKeys(merged)) {
+        keyToIdx.set(k, existingIdx);
+      }
+      if (c.id !== merged.id) {
+        removedIds.push(c.id);
+        const dupMsgs = crmStore.chats[c.id];
+        if (Array.isArray(dupMsgs) && dupMsgs.length > 0) {
+          const keepMsgs = crmStore.chats[merged.id] || [];
+          const combined = [...keepMsgs, ...dupMsgs.map((m) => ({ ...m, contactId: merged.id }))].sort(
+            (a, b) => (a.createdAtMs || Date.parse(a.timestamp) || 0) - (b.createdAtMs || Date.parse(b.timestamp) || 0)
+          );
+          crmStore.chats[merged.id] = deduplicateThreadMessages(combined).messages;
+        }
+        delete crmStore.chats[c.id];
+      }
+    }
+  }
+  return { contacts: kept, removedIds };
+}
+
 function findMatchingCrmContact(input: {
   senderId?: string;
   senderUsername?: string;
@@ -18198,23 +18762,28 @@ function findMatchingCrmContact(input: {
   senderEmail?: string;
   platform?: string;
 }): CrmContact | undefined {
-  const cleanId = String(input.senderId || '').trim();
+  const cleanId = String(input.senderId || '').trim().replace(SERVER_PLAT_UID_PREFIX_RX, '').replace(/^\+tg/i, '').trim().toLowerCase();
   const cleanUser = String(input.senderUsername || '').replace(/^@+/, '').trim().toLowerCase();
   const cleanEmail = String(input.senderEmail || '').trim().toLowerCase();
-  const cleanDigits = normalizePhoneDigitsOnly(input.senderPhone);
+  const rawPhoneStr = String(input.senderPhone || '').trim();
+  const uidFromSynthPhone = /^\+tg\d{4,}$/i.test(rawPhoneStr) ? rawPhoneStr.slice(3).toLowerCase() : '';
+  const effectiveId = cleanId || uidFromSynthPhone;
+  const cleanDigits = uidFromSynthPhone ? '' : normalizePhoneDigitsOnly(rawPhoneStr);
   const cleanPlatform = normalizeSocialChannel(input.platform);
 
   const matchesContact = (c: CrmContact): boolean => {
-    const cUid = String(c.telegramUid || '').replace(/^tg_/, '').trim();
-    const cPlatId = String(c.customFields?.platformId || '').trim();
-    if (cleanId) {
+    const cUid = String(c.telegramUid || '').trim().replace(SERVER_PLAT_UID_PREFIX_RX, '').replace(/^\+tg/i, '').trim().toLowerCase();
+    const cPlatId = String(c.customFields?.platformId || '').trim().replace(SERVER_PLAT_UID_PREFIX_RX, '').trim().toLowerCase();
+    const cBotChatId = String(c.customFields?.botChatId || '').trim().toLowerCase();
+    const cSynthPhoneUid = /^\+tg\d{4,}$/i.test(String(c.phoneNumber || '').trim())
+      ? String(c.phoneNumber).trim().slice(3).toLowerCase()
+      : '';
+    if (effectiveId && effectiveId.length >= 4) {
       if (
-        c.telegramUid === cleanId ||
-        cUid === cleanId ||
-        cPlatId === cleanId ||
-        (cleanPlatform &&
-          (c.telegramUid === `${cleanPlatform}_${cleanId}` ||
-            String(c.telegramUid || '').replace(new RegExp(`^${cleanPlatform}_`), '') === cleanId))
+        cUid === effectiveId ||
+        cPlatId === effectiveId ||
+        cBotChatId === effectiveId ||
+        cSynthPhoneUid === effectiveId
       ) {
         return true;
       }
@@ -18230,10 +18799,16 @@ function findMatchingCrmContact(input: {
     if (cleanUser && cHandle && cHandle === cleanUser) {
       return true;
     }
-    if (cleanDigits.length >= 7) {
-      const cDigits = normalizePhoneDigitsOnly(c.phoneNumber);
-      if (cDigits && (cDigits === cleanDigits || (cleanDigits.length >= 8 && cDigits.endsWith(cleanDigits.slice(-8))))) {
-        return true;
+    if (cleanDigits.length >= 7 && !/^0+$/.test(cleanDigits)) {
+      const cRawPhone = String(c.phoneNumber || '').trim();
+      if (!/^\+tg/i.test(cRawPhone)) {
+        const cDigits = normalizePhoneDigitsOnly(cRawPhone);
+        if (
+          cDigits.length >= 7 &&
+          (cDigits === cleanDigits || (cleanDigits.length >= 9 && cDigits.length >= 9 && cDigits.slice(-9) === cleanDigits.slice(-9)))
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -18385,30 +18960,34 @@ function recordIncomingCustomerMessage(params: {
   }
 
   const existingThread = crmStore.chats[contact.id] || [];
-  if (params.externalMessageId) {
-    const dup = existingThread.find((m) => m.externalMessageId === params.externalMessageId);
-    if (dup) {
-      return { contact, message: dup, deduplicated: true };
-    }
-  }
   const msgCreatedMs = Date.parse(params.timestamp) || Date.now();
-  const cleanIncomingText = String(params.text || '').trim();
-  if (isOutgoing) {
-    const recentSelfEcho = existingThread
-      .slice(-8)
-      .find(
-        (m) =>
-          m.sender === 'agent' &&
-          String(m.text || '').trim() === cleanIncomingText &&
-          Math.abs((m.createdAtMs || msgCreatedMs) - msgCreatedMs) < 30000
-      );
-    if (recentSelfEcho) {
-      if (params.externalMessageId && !recentSelfEcho.externalMessageId) {
-        recentSelfEcho.externalMessageId = params.externalMessageId;
-        saveCrmStore();
-      }
-      return { contact, message: recentSelfEcho, deduplicated: true };
+  const candidateProbe: Partial<CrmChatMessage> = {
+    sender: isOutgoing ? 'agent' : 'contact',
+    text: params.text,
+    createdAtMs: msgCreatedMs,
+    externalMessageId: params.externalMessageId,
+    attachment: params.attachment,
+    mediaUrl: params.mediaUrl,
+  };
+  const dup = existingThread
+    .slice(-60)
+    .find((m) => areServerMessagesDuplicate(m, candidateProbe));
+  if (dup) {
+    let patched = false;
+    if (params.externalMessageId && !dup.externalMessageId) {
+      dup.externalMessageId = params.externalMessageId;
+      patched = true;
     }
+    if (!dup.attachment && params.attachment) {
+      dup.attachment = params.attachment;
+      patched = true;
+    }
+    if (!dup.mediaUrl && params.mediaUrl) {
+      dup.mediaUrl = params.mediaUrl;
+      patched = true;
+    }
+    if (patched) saveCrmStore();
+    return { contact, message: dup, deduplicated: true };
   }
 
   const msg: CrmChatMessage = {
@@ -18601,6 +19180,127 @@ app.delete('/api/crm/chat-history', requireAdminOrSuperAdminToken, (req: Request
   return res.json({ success: true, removedCount, chats: crmStore.chats });
 });
 
+// Delete a single Live Chat conversation thread (and optionally delete the contact record)
+app.delete('/api/crm/threads/:contactId', requireAuthToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const role = normalizeUserRole(actorUser.role);
+  const contactId = String(req.params.contactId || '').trim();
+  const deleteContact = req.query.deleteContact === 'true' || req.body?.deleteContact === true;
+
+  if (!contactId) {
+    return res.status(400).json({ success: false, error: 'contactId is required.' });
+  }
+  const targetContact = crmStore.contacts.find((c) => c.id === contactId);
+  const isAssignedToActor =
+    Boolean(targetContact) &&
+    (targetContact?.assignedModeratorId === actorUser.id || targetContact?.assignedToAgentId === actorUser.id);
+  const isAssignedToAnother =
+    Boolean(targetContact?.assignedModeratorId || targetContact?.assignedToAgentId) && !isAssignedToActor;
+  if (role === 'member' && targetContact && (isAssignedToAnother || (deleteContact && !isAssignedToActor))) {
+    return res.status(403).json({ success: false, error: 'You do not have permission to delete this thread.' });
+  }
+
+  const removedMessages = Array.isArray(crmStore.chats[contactId]) ? crmStore.chats[contactId].length : 0;
+  delete crmStore.chats[contactId];
+  let removedContact = false;
+  if (deleteContact) {
+    const before = crmStore.contacts.length;
+    crmStore.contacts = crmStore.contacts.filter((c) => c.id !== contactId);
+    removedContact = crmStore.contacts.length !== before;
+  }
+  saveCrmStore();
+  broadcastEvent('crm:sync', {
+    reason: 'thread_deleted',
+    deletedContactId: contactId,
+    deletedContact: removedContact,
+    removedMessages,
+    ts: Date.now(),
+  });
+  return res.json({
+    success: true,
+    contactId,
+    removedMessages,
+    removedContact,
+  });
+});
+
+// Customer Identity Lookup: resolves country & real name from phone number, profile, and optional public IP
+app.post('/api/contacts/lookup-identity', requireAuthToken, async (req: Request, res: Response) => {
+  try {
+    const { contactId, ipAddress, phoneNumber, name, telegramUsername } = req.body || {};
+    const targetContact = contactId ? crmStore.contacts.find((c) => c.id === String(contactId)) : undefined;
+    const rawIp = String(ipAddress ?? targetContact?.ipAddress ?? targetContact?.customFields?.ipAddress ?? targetContact?.customFields?.ip ?? '').trim();
+    const rawPhone = String(phoneNumber ?? targetContact?.phoneNumber ?? '').trim();
+    const rawName = String(name ?? targetContact?.name ?? '').trim();
+    const rawUsername = String(telegramUsername ?? targetContact?.telegramUsername ?? '').replace(/^@+/, '').trim();
+
+    let ipGeo: { country: string; countryCode: string; countryFlag: string; city?: string; region?: string; isp?: string; source?: string } | null = null;
+    let ipWarning: string | undefined;
+
+    if (rawIp) {
+      const lookup = await lookupPublicIpGeo(rawIp);
+      ipGeo = lookup.result;
+      ipWarning = lookup.warning;
+    }
+
+    const phoneGeo = resolveServerCountryFromPhone(rawPhone);
+    const country = ipGeo?.country || phoneGeo?.country;
+    const countryCode = ipGeo?.countryCode || phoneGeo?.countryCode;
+    const countryFlag = ipGeo?.countryFlag || phoneGeo?.countryFlag;
+    const locationSource: 'ip' | 'phone' | 'ip+phone' | undefined =
+      ipGeo && phoneGeo ? 'ip+phone' : ipGeo ? 'ip' : phoneGeo ? 'phone' : undefined;
+
+    const cf = targetContact?.customFields || {};
+    const explicitReal =
+      targetContact?.realName ||
+      cf.realName ||
+      cf.real_name ||
+      cf.fullName ||
+      cf.full_name ||
+      [cf.firstName || cf.first_name, cf.lastName || cf.last_name].filter(Boolean).join(' ').trim();
+    const isGeneric =
+      !rawName ||
+      rawName.startsWith('@') ||
+      rawName.startsWith('+') ||
+      /^(Telegram User|WA Contact|Customer|Unknown|User)\b/i.test(rawName) ||
+      /^(messenger|whatsapp|viber|instagram|tiktok|snapchat|sms|textnow)\s+u?\d+$/i.test(rawName);
+    const realName = explicitReal || (!isGeneric ? rawName : undefined);
+
+    if (targetContact) {
+      if (rawIp && net.isIP(rawIp)) targetContact.ipAddress = rawIp;
+      if (country) targetContact.country = country;
+      if (countryCode) targetContact.countryCode = countryCode;
+      if (countryFlag) targetContact.countryFlag = countryFlag;
+      if (ipGeo?.city) targetContact.city = ipGeo.city;
+      if (ipGeo?.region) targetContact.region = ipGeo.region;
+      if (ipGeo?.isp) targetContact.isp = ipGeo.isp;
+      if (realName) targetContact.realName = realName;
+      if (locationSource) targetContact.locationSource = locationSource;
+      saveCrmStore();
+      broadcastEvent('crm:sync', { reason: 'contact_identity_updated', contactId: targetContact.id, ts: Date.now() });
+    }
+
+    return res.json({
+      success: true,
+      ipAddress: rawIp || undefined,
+      country,
+      countryCode,
+      countryFlag,
+      city: ipGeo?.city,
+      region: ipGeo?.region,
+      isp: ipGeo?.isp,
+      realName: realName || undefined,
+      locationSource,
+      geoSource: ipGeo?.source,
+      phoneCountry: phoneGeo?.country,
+      ipCountry: ipGeo?.country,
+      warning: ipWarning,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Identity lookup failed.' });
+  }
+});
+
 // Activity & Audit Logs API (Website Settings: Super Admin = Full, Admin = Limited view only)
 app.get('/api/audit-logs', requireAdminOrSuperAdminToken, (_req: Request, res: Response) => {
   return res.json({
@@ -18690,6 +19390,7 @@ app.put('/api/crm/contacts', requireOperationsToken, (req: Request, res: Respons
     return res.status(400).json({ success: false, error: 'contacts array is required.' });
   }
 
+  const previousIds = new Set(crmStore.contacts.map((c) => c.id));
   if (actorRole === 'editor') {
     const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(actorUser as any));
     const inScope = (c: CrmContact) => {
@@ -18703,9 +19404,24 @@ app.put('/api/crm/contacts', requireOperationsToken, (req: Request, res: Respons
     const preservedOutOfScope = crmStore.contacts.filter((c) => !inScope(c));
     const outIds = new Set(preservedOutOfScope.map((c) => c.id));
     const cleanedIncoming = incomingContacts.filter((c: CrmContact) => !outIds.has(c.id));
-    crmStore.contacts = [...cleanedIncoming, ...preservedOutOfScope];
+    crmStore.contacts = deduplicateContactListPreservingChats([...cleanedIncoming, ...preservedOutOfScope]).contacts;
   } else {
-    crmStore.contacts = incomingContacts;
+    crmStore.contacts = deduplicateContactListPreservingChats(incomingContacts).contacts;
+  }
+
+  // Permanently delete Live Chat threads for any contacts removed from Contact Management
+  const remainingIds = new Set(crmStore.contacts.map((c) => c.id));
+  const removedContactIds: string[] = [];
+  for (const prevId of previousIds) {
+    if (!remainingIds.has(prevId)) {
+      delete crmStore.chats[prevId];
+      removedContactIds.push(prevId);
+    }
+  }
+  for (const chatContactId of Object.keys(crmStore.chats)) {
+    if (!remainingIds.has(chatContactId)) {
+      delete crmStore.chats[chatContactId];
+    }
   }
 
   crmStore.initialized = true;
@@ -18713,8 +19429,146 @@ app.put('/api/crm/contacts', requireOperationsToken, (req: Request, res: Respons
     crmStore.contactsExplicitlyCleared = false;
   }
   saveCrmStore();
-  broadcastEvent('crm:sync', { reason: 'contacts_updated', ts: Date.now() });
-  return res.json({ success: true, count: crmStore.contacts.length });
+  broadcastEvent('crm:sync', {
+    reason: removedContactIds.length > 0 ? 'contacts_deleted' : 'contacts_updated',
+    removedContactIds,
+    ts: Date.now(),
+  });
+  return res.json({ success: true, count: crmStore.contacts.length, removedContactIds });
+});
+
+// Operational roles: permanently delete one or more contacts AND their Live Chat threads atomically
+app.post('/api/crm/contacts/delete-bulk', requireOperationsToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
+  const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(actorUser as any));
+  const rawIds: string[] = Array.isArray(req.body?.contactIds)
+    ? req.body.contactIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+    : [];
+  if (rawIds.length === 0) {
+    return res.status(400).json({ success: false, error: 'contactIds array is required.' });
+  }
+  const requestedSet = new Set(rawIds);
+  const removedIds: string[] = [];
+  const nextContacts: CrmContact[] = [];
+
+  for (const c of crmStore.contacts) {
+    if (!requestedSet.has(c.id)) {
+      nextContacts.push(c);
+      continue;
+    }
+    if (actorRole === 'editor') {
+      const plat = normalizeSocialChannel(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp'));
+      const allowed =
+        c.assignedModeratorId === actorUser.id ||
+        c.assignedToAgentId === actorUser.id ||
+        assignedPlats.has(plat);
+      if (!allowed) {
+        nextContacts.push(c);
+        continue;
+      }
+    }
+    delete crmStore.chats[c.id];
+    removedIds.push(c.id);
+  }
+  // Also purge any requested orphaned thread IDs
+  for (const rid of requestedSet) {
+    if (actorRole !== 'editor' && crmStore.chats[rid]) {
+      delete crmStore.chats[rid];
+    }
+  }
+
+  crmStore.contacts = nextContacts;
+  crmStore.initialized = true;
+  if (crmStore.contacts.length === 0) {
+    crmStore.contactsExplicitlyCleared = true;
+  }
+  saveCrmStore();
+  broadcastEvent('crm:sync', {
+    reason: 'contacts_deleted',
+    removedContactIds: removedIds,
+    ts: Date.now(),
+  });
+  return res.json({
+    success: true,
+    removedCount: removedIds.length,
+    removedContactIds: removedIds,
+  });
+});
+
+// Operational roles: merge & delete duplicate contacts while preserving one original contact per person
+app.post('/api/crm/contacts/deduplicate', requireOperationsToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const actorRole = normalizeUserRole(actorUser.role);
+  const assignedPlats = new Set<string>(getEffectiveAssignedPlatforms(actorUser as any));
+  const canTouch = (c: CrmContact) => {
+    if (actorRole !== 'editor') return true;
+    const plat = normalizeSocialChannel(c.platform || (c.hasTelegram ? 'telegram' : 'whatsapp'));
+    return c.assignedModeratorId === actorUser.id || c.assignedToAgentId === actorUser.id || assignedPlats.has(plat);
+  };
+
+  const { groups, mode } = req.body || {};
+  const removedIds: string[] = [];
+  const mergedContactIds: string[] = [];
+
+  if (Array.isArray(groups) && groups.length > 0) {
+    const contactById = new Map<string, CrmContact>(crmStore.contacts.map((c) => [c.id, c]));
+    const removedSet = new Set<string>();
+
+    for (const grp of groups) {
+      const keepId = String(grp?.keepId || '').trim();
+      const removeList: string[] = Array.isArray(grp?.removeIds)
+        ? grp.removeIds.map((id: any) => String(id || '').trim()).filter((id: string) => id && id !== keepId)
+        : [];
+      let keepContact = contactById.get(keepId);
+      if (!keepContact || !canTouch(keepContact)) continue;
+
+      for (const remId of removeList) {
+        if (removedSet.has(remId)) continue;
+        const dupContact = contactById.get(remId);
+        if (!dupContact || !canTouch(dupContact)) continue;
+        keepContact = mergeServerContactPair(keepContact, dupContact);
+        contactById.set(keepId, keepContact);
+
+        const dupMsgs = crmStore.chats[remId];
+        if (Array.isArray(dupMsgs) && dupMsgs.length > 0) {
+          const keepMsgs = crmStore.chats[keepId] || [];
+          const combined = [...keepMsgs, ...dupMsgs.map((m) => ({ ...m, contactId: keepId }))].sort(
+            (a, b) => (a.createdAtMs || Date.parse(a.timestamp) || 0) - (b.createdAtMs || Date.parse(b.timestamp) || 0)
+          );
+          crmStore.chats[keepId] = deduplicateThreadMessages(combined).messages;
+        }
+        delete crmStore.chats[remId];
+        removedSet.add(remId);
+        removedIds.push(remId);
+      }
+      if (!mergedContactIds.includes(keepId)) mergedContactIds.push(keepId);
+    }
+
+    crmStore.contacts = crmStore.contacts
+      .filter((c) => !removedSet.has(c.id))
+      .map((c) => contactById.get(c.id) || c);
+  } else if (mode === 'all') {
+    const resDedup = deduplicateContactListPreservingChats(crmStore.contacts);
+    crmStore.contacts = resDedup.contacts;
+    removedIds.push(...resDedup.removedIds);
+  }
+
+  saveCrmStore();
+  broadcastEvent('crm:sync', {
+    reason: 'contacts_deduplicated',
+    removedContactIds: removedIds,
+    mergedContactIds,
+    ts: Date.now(),
+  });
+  const scoped = getScopedCrmStateForUser(actorUser);
+  return res.json({
+    success: true,
+    removedCount: removedIds.length,
+    removedContactIds: removedIds,
+    contacts: scoped.contacts,
+    chats: scoped.chats,
+  });
 });
 
 // Super Admin & Admin: update routing config
@@ -19819,7 +20673,7 @@ async function dispatchOmnichannelMessage(
   renderedText: string,
   attachment?: NormalizedChatAttachment,
   publicBaseUrl?: string
-): Promise<{ ok: boolean; simulated?: boolean; warning?: string; error?: string }> {
+): Promise<{ ok: boolean; simulated?: boolean; warning?: string; error?: string; externalMessageId?: string }> {
   const localAttachment = materializeChatAttachment(attachment);
   const publicMediaUrl = resolvePublicMediaUrl(localAttachment?.url, publicBaseUrl);
   const outboundAttachment: NormalizedChatAttachment | undefined = localAttachment
@@ -19889,7 +20743,9 @@ async function dispatchOmnichannelMessage(
         const bodyTxt = await r.text().catch(() => '');
         return { ok: false, error: `Bridge HTTP ${r.status}: ${bodyTxt.slice(0, 120) || r.statusText}` };
       }
-      return { ok: true, simulated: false };
+      const whJson: any = await r.json().catch(() => null);
+      const whExtId = whJson?.messageId || whJson?.externalMessageId || whJson?.id;
+      return { ok: true, simulated: false, ...(whExtId ? { externalMessageId: String(whExtId) } : {}) };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Webhook delivery request failed.' };
     }
@@ -20076,7 +20932,7 @@ async function dispatchOmnichannelMessage(
         if (!r.ok) {
           return { ok: false, error: data?.error?.message || `Instagram Graph API HTTP ${r.status}` };
         }
-        return { ok: true, simulated: false };
+        return { ok: true, simulated: false, ...(data?.message_id ? { externalMessageId: `meta_${data.message_id}` } : {}) };
       }
       const igUsername = String(creds.username || creds.email || '').trim();
       const igPassword = String(creds.password || '').trim();
@@ -20191,7 +21047,8 @@ async function dispatchOmnichannelMessage(
       if (!r.ok) {
         return { ok: false, error: data?.error?.message || `WhatsApp Cloud API HTTP ${r.status}` };
       }
-      return { ok: true, simulated: false };
+      const waMsgId = Array.isArray(data?.messages) ? data.messages[0]?.id : undefined;
+      return { ok: true, simulated: false, ...(waMsgId ? { externalMessageId: `meta_${waMsgId}` } : {}) };
     }
 
     if (conn.platform === 'viber') {
@@ -20260,7 +21117,7 @@ async function dispatchOmnichannelMessage(
       if (!r.ok || (data?.status !== undefined && data.status !== 0)) {
         return { ok: false, error: data?.status_message || `Viber API HTTP ${r.status}` };
       }
-      return { ok: true, simulated: false };
+      return { ok: true, simulated: false, ...(data?.message_token ? { externalMessageId: `viber_${data.message_token}` } : {}) };
     }
 
     if (conn.platform === 'messenger') {
@@ -20392,7 +21249,7 @@ async function dispatchOmnichannelMessage(
         if (!r.ok) {
           return { ok: false, error: data?.error?.message || `Messenger Graph API HTTP ${r.status}` };
         }
-        return { ok: true, simulated: false };
+        return { ok: true, simulated: false, ...(data?.message_id ? { externalMessageId: `meta_${data.message_id}` } : {}) };
       }
     }
 
@@ -27187,30 +28044,34 @@ function ingestInboundPlatformMessage(params: {
   if (!contact) return null;
 
   const existingList = crmStore.chats[contact.id] || [];
-  if (params.externalMessageId) {
-    const dup = existingList.find((m) => m.externalMessageId === params.externalMessageId);
-    if (dup) {
-      return { contact, message: dup, deduplicated: true };
-    }
-  }
-
   const msgCreatedMs = Date.parse(nowIso) || Date.now();
-  if (isOutgoing) {
-    const recentSelfEcho = existingList
-      .slice(-8)
-      .find(
-        (m) =>
-          m.sender === 'agent' &&
-          String(m.text || '').trim() === cleanText &&
-          Math.abs((m.createdAtMs || msgCreatedMs) - msgCreatedMs) < 30000
-      );
-    if (recentSelfEcho) {
-      if (params.externalMessageId && !recentSelfEcho.externalMessageId) {
-        recentSelfEcho.externalMessageId = params.externalMessageId;
-        saveCrmStore();
-      }
-      return { contact, message: recentSelfEcho, deduplicated: true };
+  const omniProbe: Partial<CrmChatMessage> = {
+    sender: isOutgoing ? 'agent' : 'contact',
+    text: cleanText,
+    createdAtMs: msgCreatedMs,
+    externalMessageId: params.externalMessageId,
+    attachment: params.attachment,
+    mediaUrl: params.mediaUrl,
+  };
+  const omniDup = existingList
+    .slice(-60)
+    .find((m) => areServerMessagesDuplicate(m, omniProbe));
+  if (omniDup) {
+    let patched = false;
+    if (params.externalMessageId && !omniDup.externalMessageId) {
+      omniDup.externalMessageId = params.externalMessageId;
+      patched = true;
     }
+    if (!omniDup.attachment && params.attachment) {
+      omniDup.attachment = params.attachment;
+      patched = true;
+    }
+    if (!omniDup.mediaUrl && params.mediaUrl) {
+      omniDup.mediaUrl = params.mediaUrl;
+      patched = true;
+    }
+    if (patched) saveCrmStore();
+    return { contact, message: omniDup, deduplicated: true };
   }
 
   contact.platform = effectivePlatform;
@@ -27260,6 +28121,7 @@ function ingestInboundPlatformMessage(params: {
   saveCrmStore();
   broadcastEvent('inbox:new_message', {
     messageId: msg.id,
+    externalMessageId: msg.externalMessageId,
     sender: msg.sender,
     matchedContactId: contact.id,
     assignedModeratorId: contact.assignedModeratorId || contact.assignedToAgentId,
@@ -27859,6 +28721,7 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
             mtprotoMessagesCount += 1;
             broadcastEvent('inbox:new_message', {
               messageId: outcome.message.id,
+              externalMessageId: outcome.message.externalMessageId,
               sender: outcome.message.sender,
               matchedContactId: outcome.contact.id,
               assignedModeratorId: outcome.contact.assignedModeratorId,

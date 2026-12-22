@@ -241,6 +241,15 @@ export interface Contact {
   initialSessionId?: string; // Preserves Userbot session thread continuity
   customFields?: Record<string, string>; // Dynamic CSV/Excel columns (Order_Number, Customer_Tier, etc.)
   notes?: string;
+  ipAddress?: string;
+  country?: string;
+  countryCode?: string;
+  countryFlag?: string;
+  city?: string;
+  region?: string;
+  isp?: string;
+  realName?: string;
+  locationSource?: 'ip' | 'phone' | 'ip+phone' | 'manual';
   isArchived?: boolean;
   archivedAt?: string;
   createdAt: string;
@@ -929,6 +938,8 @@ export interface BroadcastImportPayload {
   preferredPlatform?: MessagingPlatform | 'all';
   contactIds: string[];
   rowCount?: number;
+  targetMode?: 'broadcast' | 'campaign';
+  audienceId?: string;
 }
 
 export interface TextNowProxyNode {

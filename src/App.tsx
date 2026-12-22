@@ -12,6 +12,10 @@ import { CampaignManager } from './components/CampaignManager';
 import { IntegrationsView } from './components/IntegrationsView';
 import { PhoneFilterView } from './components/PhoneFilterView';
 import { ContactManager } from './components/ContactManager';
+import {
+  buildAudienceFromSelectedContacts,
+  buildBroadcastImportFromContacts,
+} from './utils/contactActions';
 import { LiveChatView } from './components/LiveChatView';
 import { WordPressIntegration } from './components/WordPressIntegration';
 import { CloudStorageView } from './components/CloudStorageView';
@@ -39,10 +43,13 @@ import { AppearanceSettingsModal } from './components/AppearanceSettingsModal';
 import {
   AppearancePreferences,
   AutoCachePreferences,
+  AutoChatSyncPreferences,
   applyAppearancePreferences,
   getAppearancePreferences,
   getAutoCachePreferences,
+  getAutoChatSyncPreferences,
   saveAutoCachePreferences,
+  saveAutoChatSyncPreferences,
 } from './services/preferencesService';
 import {
   DEFAULT_WORKSPACE_MARGINS,
@@ -59,6 +66,14 @@ import { applySiteLanguage, stopSiteTranslator } from './services/siteTranslator
 import { playLiveChatRingtone, playSystemNotificationRingtone } from './services/soundService';
 import { SupportedLanguage } from './translations';
 import { openAuthenticatedEventSource } from './utils/sseClient';
+import {
+  areChatMessagesDuplicate,
+  deduplicateMessageList,
+  findExistingMatchingContact,
+  getContactIdentityKeys,
+  mergeContactPair,
+  normalizeMediaPlaceholderText,
+} from './utils/customerIdentity';
 import {
   canAccessBroadcast,
   canAccessContacts,
@@ -283,62 +298,74 @@ function mergeChatMessageLists(
   existingList: ChatMessage[] = [],
   incomingList: ChatMessage[] = []
 ): ChatMessage[] {
-  if (existingList.length === 0) return incomingList;
-  if (incomingList.length === 0) return existingList;
+  if (existingList.length === 0) return deduplicateMessageList(incomingList);
+  if (incomingList.length === 0) return deduplicateMessageList(existingList);
 
-  const mergedById = new Map<string, ChatMessage>();
-  const extIdToKey = new Map<string, string>();
-  const orderKeys: string[] = [];
+  const merged: ChatMessage[] = [];
 
   const upsert = (msg: ChatMessage, fromServer: boolean) => {
     if (!msg || !msg.id) return;
-    const extKey = msg.externalMessageId ? String(msg.externalMessageId) : '';
-    const existingKey =
-      mergedById.has(msg.id)
-        ? msg.id
-        : extKey && extIdToKey.has(extKey)
-        ? extIdToKey.get(extKey)!
-        : undefined;
-
-    if (!existingKey) {
-      mergedById.set(msg.id, msg);
-      if (extKey) extIdToKey.set(extKey, msg.id);
-      orderKeys.push(msg.id);
+    const matchIdx = merged.findIndex((existing) => areChatMessagesDuplicate(existing, msg));
+    if (matchIdx === -1) {
+      merged.push(msg);
       return;
     }
 
-    const prevMsg = mergedById.get(existingKey)!;
+    const prevMsg = merged[matchIdx];
     const prevRank = STATUS_RANK[prevMsg.status] || 0;
     const nextRank = STATUS_RANK[msg.status] || 0;
     const bestStatus = nextRank >= prevRank ? msg.status : prevMsg.status;
     const serverConfirmed = fromServer && !msg.deliveryFailed;
+    const bestText =
+      normalizeMediaPlaceholderText(prevMsg.text) === '__MEDIA_PLACEHOLDER__' &&
+      normalizeMediaPlaceholderText(msg.text) !== '__MEDIA_PLACEHOLDER__' &&
+      msg.text
+        ? msg.text
+        : prevMsg.text && normalizeMediaPlaceholderText(prevMsg.text) !== '__MEDIA_PLACEHOLDER__'
+        ? prevMsg.text
+        : msg.text || prevMsg.text;
+    const bestUrl =
+      (prevMsg.attachment?.url && !prevMsg.attachment.url.startsWith('data:') ? prevMsg.attachment.url : '') ||
+      (msg.attachment?.url && !msg.attachment.url.startsWith('data:') ? msg.attachment.url : '') ||
+      msg.attachment?.url ||
+      prevMsg.attachment?.url;
 
-    mergedById.set(existingKey, {
+    merged[matchIdx] = {
       ...prevMsg,
       ...msg,
-      id: existingKey,
+      id: prevMsg.id,
+      text: bestText,
       status: bestStatus,
-      createdAtMs: msg.createdAtMs ?? prevMsg.createdAtMs,
+      createdAtMs: prevMsg.createdAtMs ?? msg.createdAtMs,
       externalMessageId: msg.externalMessageId || prevMsg.externalMessageId,
       originalText: msg.originalText || prevMsg.originalText,
       translatedLang: msg.translatedLang || prevMsg.translatedLang,
       replyTo: msg.replyTo || prevMsg.replyTo,
-      attachment: msg.attachment || prevMsg.attachment,
-      mediaUrl: msg.mediaUrl || prevMsg.mediaUrl,
+      attachment:
+        prevMsg.attachment || msg.attachment
+          ? {
+              ...(prevMsg.attachment || msg.attachment!),
+              ...(msg.attachment || {}),
+              ...(bestUrl ? { url: bestUrl } : {}),
+            }
+          : undefined,
+      mediaUrl:
+        (prevMsg.mediaUrl && !prevMsg.mediaUrl.startsWith('data:') ? prevMsg.mediaUrl : undefined) ||
+        msg.mediaUrl ||
+        prevMsg.mediaUrl,
       reactions: msg.reactions || prevMsg.reactions,
       isPinned: typeof msg.isPinned === 'boolean' ? msg.isPinned : prevMsg.isPinned,
       deliveryFailed: serverConfirmed ? false : msg.deliveryFailed ?? prevMsg.deliveryFailed,
       deliveryError: serverConfirmed ? undefined : msg.deliveryError ?? prevMsg.deliveryError,
-    });
+    };
   };
 
   for (const m of existingList) upsert(m, false);
   for (const m of incomingList) upsert(m, true);
 
-  const result = orderKeys.map((k) => mergedById.get(k)!);
-  const hasTimestamps = result.some((m) => typeof m.createdAtMs === 'number' && m.createdAtMs > 0);
+  const hasTimestamps = merged.some((m) => typeof m.createdAtMs === 'number' && m.createdAtMs > 0);
   if (hasTimestamps) {
-    return result
+    return merged
       .map((m, idx) => ({ m, idx }))
       .sort((a, b) => {
         const ta = a.m.createdAtMs || 0;
@@ -348,7 +375,7 @@ function mergeChatMessageLists(
       })
       .map((entry) => entry.m);
   }
-  return result;
+  return merged;
 }
 
 function mergeChatMaps(
@@ -372,16 +399,48 @@ function mergeChatMaps(
 function mergeContactLists(prev: Contact[], incoming: Contact[], explicitlyCleared = false): Contact[] {
   if (explicitlyCleared) return [];
   if (!Array.isArray(incoming)) return prev;
-  const byId = new Map<string, Contact>();
+  const kept: Contact[] = [];
+  const byIdIdx = new Map<string, number>();
+  const byKeyIdx = new Map<string, number>();
+
+  const register = (c: Contact, idx: number) => {
+    if (c.id) byIdIdx.set(c.id, idx);
+    for (const { key } of getContactIdentityKeys(c)) {
+      byKeyIdx.set(key, idx);
+    }
+  };
+
   for (const c of prev) {
-    if (c?.id) byId.set(c.id, c);
+    if (!c?.id) continue;
+    const keys = getContactIdentityKeys(c);
+    const matchIdx = byIdIdx.get(c.id) ?? keys.map((k) => byKeyIdx.get(k.key)).find((v) => v !== undefined);
+    if (matchIdx !== undefined) {
+      const merged = mergeContactPair(kept[matchIdx], c);
+      kept[matchIdx] = merged;
+      register(merged, matchIdx);
+    } else {
+      const idx = kept.length;
+      kept.push(c);
+      register(c, idx);
+    }
   }
+
   for (const c of incoming) {
     if (!c?.id) continue;
-    const existing = byId.get(c.id);
-    byId.set(c.id, existing ? { ...existing, ...c } : c);
+    const keys = getContactIdentityKeys(c);
+    const matchIdx = byIdIdx.get(c.id) ?? keys.map((k) => byKeyIdx.get(k.key)).find((v) => v !== undefined);
+    if (matchIdx !== undefined) {
+      const merged = mergeContactPair(c.id === kept[matchIdx].id ? { ...kept[matchIdx], ...c } : kept[matchIdx], c);
+      kept[matchIdx] = merged;
+      register(merged, matchIdx);
+    } else {
+      const idx = kept.length;
+      kept.push(c);
+      register(c, idx);
+    }
   }
-  return Array.from(byId.values());
+
+  return kept;
 }
 
 export default function App() {
@@ -476,6 +535,7 @@ export default function App() {
   const [showAppearanceModal, setShowAppearanceModal] = useState<boolean>(false);
   const [appearance, setAppearance] = useState<AppearancePreferences>(() => getAppearancePreferences());
   const [autoCache, setAutoCache] = useState<AutoCachePreferences>(() => getAutoCachePreferences());
+  const [autoChatSync, setAutoChatSync] = useState<AutoChatSyncPreferences>(() => getAutoChatSyncPreferences());
   const [isAdminLoginRoute, setIsAdminLoginRoute] = useState<boolean>(() =>
     typeof window !== 'undefined' ? isAdminLoginPath(window.location.pathname) : false
   );
@@ -571,6 +631,16 @@ export default function App() {
   activeTabRef.current = activeTab;
   const selectedChatContactIdRef = useRef(selectedChatContactId);
   selectedChatContactIdRef.current = selectedChatContactId;
+  const recentlyDeletedContactIdsRef = useRef<Set<string>>(new Set());
+  const markContactsDeletedLocally = useCallback((ids: string[]) => {
+    ids.forEach((id) => {
+      if (!id) return;
+      recentlyDeletedContactIdsRef.current.add(id);
+      window.setTimeout(() => {
+        recentlyDeletedContactIdsRef.current.delete(id);
+      }, 60_000);
+    });
+  }, []);
   const initialStateRef = useRef({
     contacts,
     campaigns,
@@ -609,11 +679,22 @@ export default function App() {
 
         unsubFirestore = firestoreSync.subscribeWorkspaceCollections(user.uid, {
           onContacts: (incomingContacts) => {
-            setContacts((prev) => mergeContactLists(prev, incomingContacts));
+            const cleaned = incomingContacts.filter((c) => !recentlyDeletedContactIdsRef.current.has(c.id));
+            setContacts((prev) => mergeContactLists(prev, cleaned).filter((c) => !recentlyDeletedContactIdsRef.current.has(c.id)));
           },
           onCampaigns: setCampaigns,
           onChats: (incomingChats) => {
-            setChats((prev) => mergeChatMaps(prev, incomingChats));
+            const cleanedChats: Record<string, ChatMessage[]> = {};
+            for (const [cid, list] of Object.entries(incomingChats)) {
+              if (!recentlyDeletedContactIdsRef.current.has(cid)) cleanedChats[cid] = list;
+            }
+            setChats((prev) => {
+              const merged = mergeChatMaps(prev, cleanedChats);
+              for (const delId of recentlyDeletedContactIdsRef.current) {
+                delete merged[delId];
+              }
+              return merged;
+            });
           },
           onAutoResponses: setAutoResponses,
           onWebhooks: setWebhooks,
@@ -931,7 +1012,8 @@ export default function App() {
   const fetchSharedCrmState = async (
     tokenOverride?: string | null,
     userRoleOverride?: UserRole,
-    allowBootstrap = false
+    allowBootstrap = false,
+    forceReplace = false
   ) => {
     const token = tokenOverride ?? authTokenRef.current;
     if (!token) return;
@@ -979,7 +1061,8 @@ export default function App() {
         return;
       }
 
-      const replaceDirectly = role === 'editor' || role === 'moderator' || role === 'member';
+      const replaceDirectly =
+        forceReplace || role === 'editor' || role === 'moderator' || role === 'member';
       if (Array.isArray(data.contacts) && (data.initialized || data.contactsExplicitlyCleared || replaceDirectly)) {
         setContacts((prev) => {
           if (data.contactsExplicitlyCleared) return [];
@@ -990,7 +1073,14 @@ export default function App() {
       if (data.chats && typeof data.chats === 'object' && (data.initialized || data.contactsExplicitlyCleared || replaceDirectly)) {
         setChats((prev) => {
           if (data.contactsExplicitlyCleared) return {};
-          if (replaceDirectly) return data.chats;
+          if (replaceDirectly) {
+            const cleanMap: Record<string, ChatMessage[]> = {};
+            for (const [cid, list] of Object.entries(data.chats as Record<string, ChatMessage[]>)) {
+              const deduped = deduplicateMessageList(list || []);
+              if (deduped.length > 0) cleanMap[cid] = deduped;
+            }
+            return cleanMap;
+          }
           return mergeChatMaps(prev, data.chats);
         });
       }
@@ -1990,10 +2080,56 @@ export default function App() {
       } catch {}
     });
 
-    evtSource.addEventListener('crm:sync', () => {
-      if (authTokenRef.current) {
-        void fetchSharedCrmState(authTokenRef.current, currentUserRef.current?.role, false);
-      }
+    evtSource.addEventListener('crm:sync', (e) => {
+      if (!authTokenRef.current) return;
+      let shouldForceReplace = false;
+      try {
+        const meta = JSON.parse((e as MessageEvent).data || '{}') as {
+          reason?: string;
+          deletedContactId?: string;
+          removedContactIds?: string[];
+        };
+        if (meta?.deletedContactId) {
+          markContactsDeletedLocally([meta.deletedContactId]);
+          setChats((prev) => {
+            if (!(meta.deletedContactId! in prev)) return prev;
+            const next = { ...prev };
+            delete next[meta.deletedContactId!];
+            return next;
+          });
+        }
+        if (Array.isArray(meta?.removedContactIds) && meta.removedContactIds.length > 0) {
+          markContactsDeletedLocally(meta.removedContactIds);
+          const remSet = new Set(meta.removedContactIds);
+          setContacts((prev) => prev.filter((c) => !remSet.has(c.id)));
+          setChats((prev) => {
+            const next = { ...prev };
+            let changed = false;
+            meta.removedContactIds!.forEach((id) => {
+              if (id in next) {
+                delete next[id];
+                changed = true;
+              }
+            });
+            return changed ? next : prev;
+          });
+          if (remSet.has(selectedChatContactIdRef.current)) {
+            setSelectedChatContactId('');
+          }
+        }
+        if (
+          meta?.reason === 'thread_deleted' ||
+          meta?.reason === 'chat_history_deleted' ||
+          meta?.reason === 'chat_history_cleared' ||
+          meta?.reason === 'cache_cleared' ||
+          meta?.reason === 'contacts_deduplicated' ||
+          meta?.reason === 'contacts_deleted' ||
+          meta?.reason === 'contacts_deleted_all'
+        ) {
+          shouldForceReplace = true;
+        }
+      } catch {}
+      void fetchSharedCrmState(authTokenRef.current, currentUserRef.current?.role, false, shouldForceReplace);
     });
 
     evtSource.addEventListener('auth:config_updated', () => {
@@ -2163,6 +2299,7 @@ export default function App() {
       try {
         const payload = JSON.parse((e as MessageEvent).data) as {
           messageId?: string;
+          externalMessageId?: string;
           matchedContactId?: string;
           assignedModeratorId?: string;
           assignedToAgentId?: string;
@@ -2296,6 +2433,7 @@ export default function App() {
           text: safeText,
           timestamp: msgTimeDisplay,
           createdAtMs: msgCreatedAtMs,
+          ...(payload.externalMessageId ? { externalMessageId: payload.externalMessageId } : {}),
           status: msgSender === 'contact' ? (isThreadCurrentlyOpen ? 'read' : 'delivered') : 'delivered',
           sessionId: payload.sessionId,
           sessionLabel: payload.sessionLabel,
@@ -2305,10 +2443,11 @@ export default function App() {
           ...(payload.attachment ? { attachment: payload.attachment } : {}),
           ...(payload.mediaUrl ? { mediaUrl: payload.mediaUrl } : {}),
         };
-        const alreadyHadMsg = (chatsRef.current[matched.id] || []).some((m) => m.id === msgId);
+        const alreadyHadMsg = (chatsRef.current[matched.id] || []).some((m) =>
+          areChatMessagesDuplicate(m, msg)
+        );
         setChats((prev) => {
           const existingList = prev[matched!.id] || [];
-          if (existingList.some((m) => m.id === msgId)) return prev;
           return {
             ...prev,
             [matched!.id]: mergeChatMessageLists(
@@ -3011,6 +3150,58 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [isLoggedIn, autoCache.enabled, autoCache.intervalMinutes, autoCache.clearOnLoad, handleClearCache]);
 
+  const handleDeleteChatThread = async (
+    contactId: string,
+    deleteContact = false
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const token = authTokenRef.current;
+    if (!token || !contactId) return { ok: false, error: 'Authentication required.' };
+    try {
+      const res = await fetch(
+        `/api/crm/threads/${encodeURIComponent(contactId)}?deleteContact=${deleteContact ? 'true' : 'false'}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return { ok: false, error: data?.error || 'Could not delete conversation.' };
+      }
+      const deletedMsgIds = (chatsRef.current[contactId] || []).map((m) => m.id);
+      setChats((prev) => {
+        const next = { ...prev };
+        delete next[contactId];
+        return next;
+      });
+      if (deleteContact) {
+        markContactsDeletedLocally([contactId]);
+        setContacts((prev) => prev.filter((c) => c.id !== contactId));
+        if (selectedChatContactIdRef.current === contactId) {
+          setSelectedChatContactId('');
+        }
+        if (firebaseUidRef.current) {
+          void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, contactId);
+        }
+      }
+      if (firebaseUidRef.current && deletedMsgIds.length > 0) {
+        void firestoreSync.deleteChatMessagesFromFirestore(firebaseUidRef.current, deletedMsgIds);
+      }
+      storageService.logAction(
+        deleteContact ? 'CHAT_AND_CONTACT_DELETED' : 'CHAT_THREAD_DELETED',
+        'Live Chat',
+        deleteContact
+          ? `Deleted conversation and contact (${contactId}).`
+          : `Cleared conversation thread (${deletedMsgIds.length} message(s)) for contact (${contactId}).`,
+        currentUserRef.current || currentUser
+      );
+      setAuditLogs(storageService.getAuditLogs());
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Network error while deleting chat.' };
+    }
+  };
+
   const canAssignContacts = canAssignContactsToTeam(currentUser);
 
   const pickNextModeratorId = (
@@ -3039,6 +3230,31 @@ export default function App() {
 
   // Contacts & Smart Deduplication (Preserving Opt-Out Status!)
   const handleAddContact = (contactData: Omit<Contact, 'id' | 'createdAt'>) => {
+    const existingMatch = findExistingMatchingContact(contactsRef.current, contactData);
+    if (existingMatch) {
+      const merged = mergeContactPair(existingMatch, {
+        ...existingMatch,
+        ...contactData,
+        id: existingMatch.id,
+        createdAt: existingMatch.createdAt,
+      });
+      const nextContacts = contactsRef.current.map((c) => (c.id === existingMatch.id ? merged : c));
+      setContacts(nextContacts);
+      void syncContactsToServer(nextContacts);
+      if (firebaseUidRef.current) {
+        void firestoreSync.saveContactToFirestore(firebaseUidRef.current, merged);
+      }
+      pushLiveNotification({
+        id: `dup_prevented_${existingMatch.id}_${Date.now()}`,
+        category: 'system',
+        severity: 'info',
+        title: 'Duplicate Contact Prevented',
+        message: `Updated existing contact "${merged.name}" instead of creating a duplicate entry.`,
+        targetTab: 'contacts',
+      });
+      return;
+    }
+
     let assignedModeratorId = canAssignContacts ? contactData.assignedModeratorId : undefined;
     if (!assignedModeratorId && moderatorRouting.enabled && moderatorRouting.autoRouteNewContacts && moderatorRouting.mode !== 'manual') {
       const picked = pickNextModeratorId(moderatorRouting, allUsers);
@@ -3077,37 +3293,204 @@ export default function App() {
   };
 
   const handleDeleteContact = (id: string) => {
-    if (!canAssignContacts) return;
+    if (!canAssignContacts || !id) return;
+    markContactsDeletedLocally([id]);
     const nextContacts = contactsRef.current.filter((c) => c.id !== id);
     setContacts(nextContacts);
-    void syncContactsToServer(nextContacts);
+    // Permanently remove this contact's conversation from Live Chat state too
+    setChats((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (selectedChatContactIdRef.current === id) {
+      setSelectedChatContactId(nextContacts[0]?.id || '');
+    }
+    const token = authTokenRef.current;
+    if (token) {
+      void fetch(`/api/crm/threads/${encodeURIComponent(id)}?deleteContact=true`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {
+        void syncContactsToServer(nextContacts);
+      });
+    } else {
+      void syncContactsToServer(nextContacts);
+    }
     if (firebaseUidRef.current) {
       void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, id);
     }
+    storageService.logAction(
+      'CONTACT_DELETED',
+      'CRM Engine',
+      `Permanently deleted contact (${id}) and its Live Chat thread.`,
+      currentUser
+    );
+    setAuditLogs(storageService.getAuditLogs());
   };
 
   const handleDeleteSelectedContacts = (ids: string[]) => {
     if (!canAssignContacts || !Array.isArray(ids) || ids.length === 0) return;
-    const idSet = new Set(ids);
+    const cleanIds = Array.from(new Set(ids.filter(Boolean)));
+    const idSet = new Set(cleanIds);
+    markContactsDeletedLocally(cleanIds);
     const nextContacts = contactsRef.current.filter((c) => !idSet.has(c.id));
     setContacts(nextContacts);
-    void syncContactsToServer(nextContacts);
+    // Permanently remove all corresponding Live Chat threads
+    setChats((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      cleanIds.forEach((cid) => {
+        if (cid in next) {
+          delete next[cid];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
     if (idSet.has(selectedChatContactIdRef.current)) {
       setSelectedChatContactId(nextContacts[0]?.id || '');
     }
+    const token = authTokenRef.current;
+    if (token) {
+      void fetch('/api/crm/contacts/delete-bulk', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ contactIds: cleanIds }),
+      }).catch(() => {
+        void syncContactsToServer(nextContacts);
+      });
+    } else {
+      void syncContactsToServer(nextContacts);
+    }
     if (firebaseUidRef.current) {
       const uid = firebaseUidRef.current;
-      ids.forEach((cid) => {
+      cleanIds.forEach((cid) => {
         void firestoreSync.deleteContactFromFirestore(uid, cid);
       });
     }
     storageService.logAction(
       'CONTACTS_SELECTED_DELETED',
       'CRM Engine',
-      `Deleted ${ids.length} selected contact(s) from directory.`,
+      `Permanently deleted ${cleanIds.length} selected contact(s) and their Live Chat threads.`,
       currentUser
     );
     setAuditLogs(storageService.getAuditLogs());
+  };
+
+  const handleDeduplicateContacts = async (
+    groups: Array<{ keepId: string; removeIds: string[] }>
+  ): Promise<{ ok: boolean; removedCount: number; error?: string }> => {
+    if (!canAssignContacts || groups.length === 0) {
+      return { ok: false, removedCount: 0, error: 'Insufficient permissions or no duplicates selected.' };
+    }
+    const validGroups = groups
+      .map((g) => ({
+        keepId: g.keepId,
+        removeIds: g.removeIds.filter((id) => id && id !== g.keepId),
+      }))
+      .filter((g) => g.keepId && g.removeIds.length > 0);
+    if (validGroups.length === 0) {
+      return { ok: false, removedCount: 0, error: 'No duplicate contacts selected for removal.' };
+    }
+
+    const removedIds: string[] = [];
+    const removedToKeep = new Map<string, string>();
+    const contactById = new Map<string, Contact>(contactsRef.current.map((c) => [c.id, c]));
+    const nextChats: Record<string, ChatMessage[]> = { ...chatsRef.current };
+
+    for (const grp of validGroups) {
+      let keep = contactById.get(grp.keepId);
+      if (!keep) continue;
+      for (const remId of grp.removeIds) {
+        const dup = contactById.get(remId);
+        if (!dup) continue;
+        keep = mergeContactPair(keep, dup);
+        contactById.set(grp.keepId, keep);
+        const dupMsgs = nextChats[remId];
+        if (Array.isArray(dupMsgs) && dupMsgs.length > 0) {
+          const keepMsgs = nextChats[grp.keepId] || [];
+          const combined = [...keepMsgs, ...dupMsgs.map((m) => ({ ...m, contactId: grp.keepId }))].sort(
+            (a, b) => (a.createdAtMs || Date.parse(a.timestamp) || 0) - (b.createdAtMs || Date.parse(b.timestamp) || 0)
+          );
+          nextChats[grp.keepId] = deduplicateMessageList(combined);
+        }
+        delete nextChats[remId];
+        removedIds.push(remId);
+        removedToKeep.set(remId, grp.keepId);
+      }
+    }
+
+    const removedSet = new Set(removedIds);
+    const nextContacts = contactsRef.current
+      .filter((c) => !removedSet.has(c.id))
+      .map((c) => contactById.get(c.id) || c);
+
+    if (authTokenRef.current) {
+      try {
+        const res = await fetch('/api/crm/contacts/deduplicate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authTokenRef.current}`,
+          },
+          body: JSON.stringify({ groups: validGroups }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.success) {
+          if (Array.isArray(data.contacts)) {
+            setContacts(data.contacts);
+          } else {
+            setContacts(nextContacts);
+          }
+          if (data.chats && typeof data.chats === 'object') {
+            const cleanChats: Record<string, ChatMessage[]> = {};
+            for (const [cid, list] of Object.entries(data.chats as Record<string, ChatMessage[]>)) {
+              cleanChats[cid] = deduplicateMessageList(list || []);
+            }
+            setChats(cleanChats);
+          } else {
+            setChats(nextChats);
+          }
+        } else {
+          return { ok: false, removedCount: 0, error: data?.error || 'Server failed to deduplicate contacts.' };
+        }
+      } catch (err: any) {
+        return { ok: false, removedCount: 0, error: err?.message || 'Network error while deduplicating contacts.' };
+      }
+    } else {
+      setContacts(nextContacts);
+      setChats(nextChats);
+    }
+
+    const curSelected = selectedChatContactIdRef.current;
+    if (removedSet.has(curSelected)) {
+      setSelectedChatContactId(removedToKeep.get(curSelected) || nextContacts[0]?.id || '');
+    }
+
+    if (firebaseUidRef.current) {
+      const uid = firebaseUidRef.current;
+      removedIds.forEach((cid) => {
+        void firestoreSync.deleteContactFromFirestore(uid, cid);
+      });
+      validGroups.forEach((g) => {
+        const kept = contactById.get(g.keepId);
+        if (kept) void firestoreSync.saveContactToFirestore(uid, kept);
+      });
+    }
+
+    storageService.logAction(
+      'CONTACTS_DEDUPLICATED',
+      'CRM Engine',
+      `Merged and removed ${removedIds.length} duplicate contact(s) across ${validGroups.length} group(s), preserving one original per person.`,
+      currentUser
+    );
+    setAuditLogs(storageService.getAuditLogs());
+    return { ok: true, removedCount: removedIds.length };
   };
 
   const handleBulkOptContacts = async (
@@ -3171,7 +3554,9 @@ export default function App() {
 
   const handleDeleteAllContacts = async () => {
     if (!canAssignContacts) return;
-    const removedCount = contactsRef.current.length;
+    const allIds = contactsRef.current.map((c) => c.id);
+    const removedCount = allIds.length;
+    markContactsDeletedLocally(allIds);
     setContacts([]);
     setChats({});
     setSelectedChatContactId('');
@@ -3390,6 +3775,37 @@ export default function App() {
       contactIds: resolvedIds,
       rowCount: payload.contacts.length,
     });
+    if (canAccessTab('campaigns')) {
+      setActiveTab('campaigns');
+    }
+  };
+
+  const handleSendContactsToBroadcast = (selectedContacts: Contact[]) => {
+    const payload = buildBroadcastImportFromContacts(selectedContacts, {
+      targetMode: 'broadcast',
+      sourceLabel: `Contact Management (${selectedContacts.length} selected)`,
+    });
+    if (!payload) return;
+    setPendingBroadcastImport(payload);
+    if (canAccessTab('campaigns')) {
+      setActiveTab('campaigns');
+    }
+  };
+
+  const handleSendContactsToCampaign = (selectedContacts: Contact[]) => {
+    if (!selectedContacts || selectedContacts.length === 0) return;
+    const newAudience = buildAudienceFromSelectedContacts(selectedContacts, 'CRM Selected');
+    setAudienceLists((prev) => [newAudience, ...prev]);
+    if (firebaseUidRef.current) {
+      void firestoreSync.saveAudienceListToFirestore(firebaseUidRef.current, newAudience);
+    }
+    const payload = buildBroadcastImportFromContacts(selectedContacts, {
+      targetMode: 'campaign',
+      audienceId: newAudience.id,
+      sourceLabel: newAudience.name,
+    });
+    if (!payload) return;
+    setPendingBroadcastImport(payload);
     if (canAccessTab('campaigns')) {
       setActiveTab('campaigns');
     }
@@ -3893,8 +4309,24 @@ export default function App() {
     }
 
     const effectivePlatform = options?.platformOverride || contact.platform || 'telegram';
-    const effectiveConnectionId = options?.connectionIdOverride ?? contact.platformConnectionId;
-    const sessionId = contact.initialSessionId || userbotSessions.find((u) => u.healthStatus === 'active')?.id;
+    // Strictly preserve the exact number/session/connection that started or last received this conversation
+    const threadMsgs = chatsRef.current[contactId] || [];
+    const lastInboundLine = [...threadMsgs]
+      .reverse()
+      .find((m) => m.sender === 'contact' && (m.connectionId || m.sessionId));
+    const lastAnyLine = [...threadMsgs].reverse().find((m) => m.connectionId || m.sessionId);
+    const effectiveConnectionId =
+      options?.connectionIdOverride ??
+      (contact.platformConnectionId || lastInboundLine?.connectionId || lastAnyLine?.connectionId);
+    const sessionId =
+      options?.connectionIdOverride ||
+      contact.initialSessionId ||
+      contact.platformConnectionId ||
+      lastInboundLine?.sessionId ||
+      lastInboundLine?.connectionId ||
+      lastAnyLine?.sessionId ||
+      lastAnyLine?.connectionId ||
+      undefined;
     const sessionObj = userbotSessions.find((u) => u.id === sessionId);
     const nowMs = Date.now();
 
@@ -3908,10 +4340,10 @@ export default function App() {
       createdAtMs: nowMs,
       status: 'sent',
       sessionId,
-      sessionLabel: contact.platformConnectionLabel || sessionObj?.label,
+      sessionLabel: contact.platformConnectionLabel || lastInboundLine?.sessionLabel || lastAnyLine?.sessionLabel || sessionObj?.label,
       platform: effectivePlatform,
       connectionId: effectiveConnectionId,
-      connectionLabel: contact.platformConnectionLabel,
+      connectionLabel: contact.platformConnectionLabel || lastInboundLine?.connectionLabel || lastAnyLine?.connectionLabel,
       originalText: options?.originalText,
       translatedLang: options?.translatedLang,
       replyTo: options?.replyTo,
@@ -3956,6 +4388,10 @@ export default function App() {
           ...newMsg,
           ...(replyData?.message || {}),
           id: newMsg.id,
+          externalMessageId:
+            replyData?.message?.externalMessageId ||
+            (replyData?.messageId ? String(replyData.messageId) : undefined) ||
+            newMsg.externalMessageId,
           status: isSimulated ? ('sent' as const) : ('delivered' as const),
           platform: (replyData?.platform as MessagingPlatform) || effectivePlatform,
           connectionId: replyData?.connectionId || effectiveConnectionId,
@@ -3970,8 +4406,25 @@ export default function App() {
         };
         setChats((prev) => ({
           ...prev,
-          [contactId]: (prev[contactId] || []).map((m) => (m.id === newMsg.id ? confirmedMsg : m)),
+          [contactId]: deduplicateMessageList(
+            (prev[contactId] || []).map((m) => (m.id === newMsg.id ? confirmedMsg : m))
+          ),
         }));
+        // Persist the confirmed sending line/number onto the contact so future replies never switch numbers
+        const confirmedSessionId = replyData?.sessionId || replyData?.connectionId;
+        const confirmedSessionLabel = replyData?.sessionLabel || replyData?.connectionLabel;
+        if (
+          confirmedSessionId &&
+          (!contact.initialSessionId ||
+            !contact.platformConnectionId ||
+            options?.connectionIdOverride)
+        ) {
+          handleUpdateContact(contactId, {
+            initialSessionId: options?.connectionIdOverride || contact.initialSessionId || confirmedSessionId,
+            platformConnectionId: options?.connectionIdOverride || contact.platformConnectionId || confirmedSessionId,
+            platformConnectionLabel: confirmedSessionLabel || contact.platformConnectionLabel,
+          });
+        }
         if (firebaseUidRef.current) {
           void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg, contact);
         }
@@ -4173,11 +4626,36 @@ export default function App() {
     []
   );
 
+  const autoSyncInFlightRef = useRef(false);
+  const handleUpdateAutoChatSync = useCallback((updates: Partial<AutoChatSyncPreferences>) => {
+    const next = saveAutoChatSyncPreferences(updates);
+    setAutoChatSync(next);
+  }, []);
+
   useEffect(() => {
     if (!isLoggedIn || !authToken || activeTab !== 'live_chat') return;
-    if (Date.now() - lastLiveSyncAtRef.current < 25000) return;
-    void handleSyncLiveMessages(true);
-  }, [isLoggedIn, authToken, activeTab, handleSyncLiveMessages]);
+    if (Date.now() - lastLiveSyncAtRef.current >= 25000) {
+      void handleSyncLiveMessages(true).then(() => {
+        const next = saveAutoChatSyncPreferences({ lastSyncedAt: new Date().toISOString() });
+        setAutoChatSync(next);
+      });
+    }
+    if (!autoChatSync.enabled) return;
+    const ms = Math.max(15, autoChatSync.intervalSeconds || 30) * 1000;
+    const timer = window.setInterval(() => {
+      if (autoSyncInFlightRef.current) return;
+      autoSyncInFlightRef.current = true;
+      void handleSyncLiveMessages(true)
+        .then(() => {
+          const next = saveAutoChatSyncPreferences({ lastSyncedAt: new Date().toISOString() });
+          setAutoChatSync(next);
+        })
+        .finally(() => {
+          autoSyncInFlightRef.current = false;
+        });
+    }, ms);
+    return () => window.clearInterval(timer);
+  }, [isLoggedIn, authToken, activeTab, autoChatSync.enabled, autoChatSync.intervalSeconds, handleSyncLiveMessages]);
 
   const handleUpdateMessageStatus = (
     contactId: string,
@@ -5813,6 +6291,7 @@ export default function App() {
                 onUpdateContact={handleUpdateContact}
                 onDeleteContact={handleDeleteContact}
                 onDeleteSelectedContacts={handleDeleteSelectedContacts}
+                onDeduplicateContacts={handleDeduplicateContacts}
                 onBulkAddContacts={handleBulkAddContacts}
                 onTriggerGoogleSync={handleTriggerGoogleSync}
                 onSendMessage={handleSendMessage}
@@ -5828,6 +6307,8 @@ export default function App() {
                 onDistributeRoundRobin={handleDistributeContactsRoundRobin}
                 onBulkOptContacts={handleBulkOptContacts}
                 onDeleteAllContacts={handleDeleteAllContacts}
+                onSendToBroadcast={handleSendContactsToBroadcast}
+                onSendToCampaign={handleSendContactsToCampaign}
                 onSendToTelethonEngine={handleAddTargetsToTelethon}
               />
             )}
@@ -5864,6 +6345,11 @@ export default function App() {
                 onUpdateContact={handleUpdateContact}
                 onDeleteChatHistoryIds={handleDeleteChatHistoryIds}
                 onClearAllChatHistory={handleClearAllChatHistory}
+                onDeleteChatThread={handleDeleteChatThread}
+                autoChatSync={autoChatSync}
+                onUpdateAutoChatSync={handleUpdateAutoChatSync}
+                autoCache={autoCache}
+                onClearCache={handleClearCache}
                 isFullScreen={effectiveFullScreen}
                 isFullScreenLocked={isMemberLockedFullScreen}
                 onToggleFullScreen={

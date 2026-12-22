@@ -120,12 +120,6 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
     currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram');
 
   const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns'>('omnichannel');
-
-  React.useEffect(() => {
-    if (pendingBroadcastImport) {
-      setBroadcastSubTab('omnichannel');
-    }
-  }, [pendingBroadcastImport]);
   const [activeTab, setActiveTab] = useState<'all' | 'running' | 'paused' | 'scheduled' | 'completed' | 'draft'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCampaignForDetails, setSelectedCampaignForDetails] = useState<Campaign | null>(null);
@@ -275,6 +269,20 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
     'Hello {{First_Name}}, your order {{Order_Number}} ({{Customer_Tier}}) is ready for priority dispatch on TelePulse.'
   );
   const [targetSegment, setTargetSegment] = useState<string>('telegram_verified');
+
+  React.useEffect(() => {
+    if (!pendingBroadcastImport) return;
+    if (pendingBroadcastImport.targetMode === 'campaign' && canUseTelegramCampaigns) {
+      setBroadcastSubTab('telegram_campaigns');
+      if (pendingBroadcastImport.audienceId) {
+        setTargetSegment(`audience:${pendingBroadcastImport.audienceId}`);
+      }
+      setIsModalOpen(true);
+      onConsumePendingBroadcastImport?.();
+    } else {
+      setBroadcastSubTab('omnichannel');
+    }
+  }, [pendingBroadcastImport, canUseTelegramCampaigns, onConsumePendingBroadcastImport]);
   const [mediaType, setMediaType] = useState<'none' | 'photo' | 'document'>('none');
   const [mediaUrl, setMediaUrl] = useState('');
   const [buttonText, setButtonText] = useState('');

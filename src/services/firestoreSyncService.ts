@@ -129,6 +129,21 @@ function buildContactPayload(uid: string, c: Contact) {
       : undefined,
     customFields: c.customFields ? clampStringMap(c.customFields, 30) : undefined,
     notes: c.notes ? clampStr(c.notes, 2000) : undefined,
+    realName: c.realName ? clampStr(c.realName, 160) : undefined,
+    country: c.country ? clampStr(c.country, 100) : undefined,
+    countryCode:
+      c.countryCode && /^[A-Z]{2}$/.test(c.countryCode.trim().toUpperCase())
+        ? c.countryCode.trim().toUpperCase()
+        : undefined,
+    countryFlag: c.countryFlag ? clampStr(c.countryFlag, 16) : undefined,
+    city: c.city ? clampStr(c.city, 120) : undefined,
+    region: c.region ? clampStr(c.region, 120) : undefined,
+    isp: c.isp ? clampStr(c.isp, 200) : undefined,
+    ipAddress: c.ipAddress ? clampStr(c.ipAddress, 64) : undefined,
+    locationSource:
+      c.locationSource && ['ip', 'phone', 'ip+phone', 'manual'].includes(c.locationSource)
+        ? c.locationSource
+        : undefined,
     isArchived: typeof c.isArchived === 'boolean' ? c.isArchived : undefined,
     archivedAt: c.archivedAt ? clampStr(c.archivedAt, 64) : undefined,
   });
@@ -261,10 +276,15 @@ export async function ensureFirebaseUserProfile(user: User): Promise<void> {
     120,
     'Workspace Operator'
   );
-  const normalizedEmail = (user.email || '').toLowerCase();
+  const normalizedEmail = (user.email || '').trim().toLowerCase();
+  const configuredBootstrapAdmins = String(import.meta.env.VITE_ADMIN_BOOTSTRAP_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter((e) => e.includes('@'));
   const isBootstrappedAdmin =
     Boolean(user.emailVerified) &&
-    (normalizedEmail === 'hidden25soul@gmail.com' || normalizedEmail === 'reddrim41@gmail.com');
+    Boolean(normalizedEmail) &&
+    configuredBootstrapAdmins.includes(normalizedEmail);
 
   try {
     const userRef = doc(db, 'users', uid);
@@ -421,7 +441,15 @@ export async function deleteContactFromFirestore(uid: string, contactId: string)
   const cleanUid = sanitizeId(uid);
   const id = sanitizeId(contactId);
   const path = `users/${cleanUid}/contacts/${id}`;
+  const msgsPath = `users/${cleanUid}/chatMessages`;
   try {
+    // Cascade delete all chatMessages belonging to this deleted contact so it cannot persist in Live Chat
+    const msgSnap = await getDocs(
+      query(collection(db, msgsPath), where('ownerId', '==', cleanUid), where('contactId', '==', id))
+    );
+    for (const d of msgSnap.docs) {
+      await deleteDoc(d.ref).catch(() => null);
+    }
     await deleteDoc(doc(db, 'users', cleanUid, 'contacts', id));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1087,15 +1115,27 @@ export function subscribeWorkspaceCollections(
   sub<Campaign>('campaigns', (items) => {
     if (items.length > 0) cb.onCampaigns(items);
   });
+  let chatsHydratedOnce = false;
   sub<ChatMessage>('chatMessages', (items) => {
-    if (items.length > 0) {
+    if (items.length > 0 || chatsHydratedOnce) {
+      chatsHydratedOnce = true;
       const grouped: Record<string, ChatMessage[]> = {};
       for (const m of items) {
         if (!grouped[m.contactId]) grouped[m.contactId] = [];
         grouped[m.contactId].push(m);
       }
+      const getMsgSortMs = (m: ChatMessage): number => {
+        if (typeof m.createdAtMs === 'number' && Number.isFinite(m.createdAtMs)) return m.createdAtMs;
+        const parsed = Date.parse(m.timestamp || '');
+        if (!Number.isNaN(parsed)) return parsed;
+        return 0;
+      };
       for (const list of Object.values(grouped)) {
-        list.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+        list.sort((a, b) => {
+          const diff = getMsgSortMs(a) - getMsgSortMs(b);
+          if (diff !== 0) return diff;
+          return String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+        });
       }
       cb.onChats(grouped);
     }

@@ -33,6 +33,8 @@ import {
   ExternalLink,
   ShieldAlert,
   AtSign,
+  Loader2,
+  X,
 } from 'lucide-react';
 import {
   Contact,
@@ -69,6 +71,11 @@ import {
   getEffectiveAssignedPlatforms,
   getOperationalAccess,
 } from '../utils/rbac';
+import {
+  DuplicateContactGroup,
+  findDuplicateContactGroups,
+} from '../utils/customerIdentity';
+import { DuplicateContactsModal } from './contacts/DuplicateContactsModal';
 
 interface ContactManagerProps {
   contacts: Contact[];
@@ -84,6 +91,9 @@ interface ContactManagerProps {
   onDeleteContact: (id: string) => void;
   onDeleteSelectedContacts?: (ids: string[]) => void;
   onDeleteAllContacts?: () => void;
+  onDeduplicateContacts?: (
+    groups: Array<{ keepId: string; removeIds: string[] }>
+  ) => Promise<{ ok: boolean; removedCount: number; error?: string }>;
   onBulkOptContacts?: (optInStatus: 'explicit_opt_in' | 'opted_out', contactIds?: string[]) => void;
   onBulkAddContacts: (newContacts: Partial<Contact>[]) => void;
   onTriggerGoogleSync: () => void;
@@ -96,6 +106,8 @@ interface ContactManagerProps {
   onRouteContactsToModerator?: (moderatorId: string, scope: 'all' | 'unassigned' | string[]) => number | void;
   onDistributeRoundRobin?: (scope: 'all' | 'unassigned', targetRoles?: UserRole[]) => number | void;
   onSendToTelethonEngine?: (targets: TelethonQueuedTarget[]) => void;
+  onSendToBroadcast?: (selectedContacts: Contact[]) => void;
+  onSendToCampaign?: (selectedContacts: Contact[]) => void;
 }
 
 const DEFAULT_CONTACT_GROUPS: ContactGroup[] = [
@@ -121,6 +133,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   onDeleteContact,
   onDeleteSelectedContacts,
   onDeleteAllContacts,
+  onDeduplicateContacts,
   onBulkOptContacts,
   onBulkAddContacts,
   onTriggerGoogleSync,
@@ -131,6 +144,8 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   onRouteContactsToModerator,
   onDistributeRoundRobin,
   onSendToTelethonEngine,
+  onSendToBroadcast,
+  onSendToCampaign,
 }) => {
   const t = translations.en;
   const canAssignContacts = canAssignContactsToTeam(currentUser);
@@ -152,6 +167,97 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
       : ['member', 'moderator', 'editor', 'admin']
   );
   const [isDeleteAllModalOpen, setIsDeleteAllModalOpen] = useState(false);
+  const [isDuplicatesModalOpen, setIsDuplicatesModalOpen] = useState(false);
+  const [dupKeepOverrides, setDupKeepOverrides] = useState<Record<string, string>>({});
+  const [selectedDuplicateIds, setSelectedDuplicateIds] = useState<string[]>([]);
+  const [isDeduplicating, setIsDeduplicating] = useState(false);
+  const [confirmDupDeleteMode, setConfirmDupDeleteMode] = useState<'all' | 'selected' | null>(null);
+  const [dupErrorMsg, setDupErrorMsg] = useState<string | null>(null);
+
+  const duplicateGroups: DuplicateContactGroup[] = useMemo(
+    () => findDuplicateContactGroups(contacts, chats),
+    [contacts, chats]
+  );
+
+  const resolvedDuplicateGroups = useMemo(() => {
+    return duplicateGroups.map((grp) => {
+      const overrideKeep = dupKeepOverrides[grp.groupId];
+      const keepId = grp.contacts.some((c) => c.id === overrideKeep) ? overrideKeep : grp.keepContactId;
+      const duplicateIds = grp.contacts.filter((c) => c.id !== keepId).map((c) => c.id);
+      return { ...grp, keepContactId: keepId, duplicateIds };
+    });
+  }, [duplicateGroups, dupKeepOverrides]);
+
+  const totalDuplicateContactCount = useMemo(
+    () => resolvedDuplicateGroups.reduce((sum, g) => sum + g.duplicateIds.length, 0),
+    [resolvedDuplicateGroups]
+  );
+
+  useEffect(() => {
+    const validDupIds = new Set(resolvedDuplicateGroups.flatMap((g) => g.duplicateIds));
+    setSelectedDuplicateIds((prev) => {
+      const filtered = prev.filter((id) => validDupIds.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [resolvedDuplicateGroups]);
+
+  const openDuplicatesModal = () => {
+    setDupErrorMsg(null);
+    setConfirmDupDeleteMode(null);
+    // Pre-select all detected duplicates so user can either uncheck individually or delete all in one click
+    setSelectedDuplicateIds(resolvedDuplicateGroups.flatMap((g) => g.duplicateIds));
+    setIsDuplicatesModalOpen(true);
+  };
+
+  const handleToggleSelectDup = (id: string) => {
+    setSelectedDuplicateIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleToggleGroupDups = (grp: DuplicateContactGroup) => {
+    const allSelected = grp.duplicateIds.every((id) => selectedDuplicateIds.includes(id));
+    if (allSelected) {
+      const drop = new Set(grp.duplicateIds);
+      setSelectedDuplicateIds((prev) => prev.filter((id) => !drop.has(id)));
+    } else {
+      setSelectedDuplicateIds((prev) => Array.from(new Set([...prev, ...grp.duplicateIds])));
+    }
+  };
+
+  const handleExecuteDeduplicate = async (mode: 'all' | 'selected') => {
+    if (!onDeduplicateContacts) return;
+    setDupErrorMsg(null);
+    const selSet = new Set(selectedDuplicateIds);
+    const payloadGroups = resolvedDuplicateGroups
+      .map((grp) => ({
+        keepId: grp.keepContactId,
+        removeIds: mode === 'all' ? grp.duplicateIds : grp.duplicateIds.filter((id) => selSet.has(id)),
+      }))
+      .filter((g) => g.removeIds.length > 0);
+    if (payloadGroups.length === 0) {
+      setDupErrorMsg('Select at least one duplicate contact to delete.');
+      return;
+    }
+    setIsDeduplicating(true);
+    try {
+      const result = await onDeduplicateContacts(payloadGroups);
+      if (result.ok) {
+        setConfirmDupDeleteMode(null);
+        setSelectedDuplicateIds([]);
+        setAudienceSavedToast(
+          `Removed ${result.removedCount} duplicate contact(s). One original contact per person was preserved across all platforms.`
+        );
+        setTimeout(() => setAudienceSavedToast(null), 5000);
+        if (mode === 'all') {
+          setIsDuplicatesModalOpen(false);
+        }
+      } else {
+        setDupErrorMsg(result.error || 'Failed to delete duplicate contacts.');
+      }
+    } finally {
+      setIsDeduplicating(false);
+    }
+  };
+
   const resolvedBulkTargetId =
     assignableUsers.find((u) => u.id === bulkTargetModId)?.id || assignableUsers[0]?.id || '';
 
@@ -1223,6 +1329,26 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                 </>
               )}
 
+              {currentUser.role !== 'member' && onDeduplicateContacts && (
+                <button
+                  type="button"
+                  disabled={contacts.length < 2}
+                  onClick={openDuplicatesModal}
+                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                    totalDuplicateContactCount > 0
+                      ? 'border-amber-400 dark:border-amber-700 bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 hover:bg-amber-200/80 dark:hover:bg-amber-900/60'
+                      : 'border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                  }`}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>
+                    {totalDuplicateContactCount > 0
+                      ? `Duplicates (${totalDuplicateContactCount})`
+                      : 'Find Duplicates'}
+                  </span>
+                </button>
+              )}
+
               {canDeleteAll && onDeleteAllContacts && (
                 <button
                   type="button"
@@ -1256,6 +1382,41 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
               )}
             </div>
           </div>
+
+          {/* Live Duplicate Contacts Banner */}
+          {currentUser.role !== 'member' && onDeduplicateContacts && totalDuplicateContactCount > 0 && (
+            <div className="p-3 rounded-xl border border-amber-300 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-100">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  Found <strong>{totalDuplicateContactCount} duplicate contact(s)</strong> across{' '}
+                  <strong>{resolvedDuplicateGroups.length} group(s)</strong>. Review individually or delete all duplicates while preserving one original per person.
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openDuplicatesModal}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-amber-400 dark:border-amber-700 bg-white dark:bg-neutral-900 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                >
+                  Review &amp; Select
+                </button>
+                <button
+                  type="button"
+                  disabled={isDeduplicating}
+                  onClick={() => {
+                    setSelectedDuplicateIds(resolvedDuplicateGroups.flatMap((g) => g.duplicateIds));
+                    setConfirmDupDeleteMode('all');
+                    setIsDuplicatesModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-600 hover:bg-rose-500 text-white disabled:opacity-50 flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete All Duplicates ({totalDuplicateContactCount})</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Sticky Selected Contacts Action Bar */}
           {selectedContactIds.length > 0 && (
@@ -1398,34 +1559,47 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   </div>
                 )}
 
-                {onSendToTelethonEngine && canUseTelegram && (
+                {onSendToBroadcast && (
                   <button
                     type="button"
                     onClick={() => {
                       const chosen = contacts.filter((c) => selectedContactIds.includes(c.id));
-                      const targets: TelethonQueuedTarget[] = chosen
-                        .filter((c) => c.phoneNumber || c.telegramUsername || c.telegramUid)
-                        .map((c, idx) => ({
-                          id: `tl_crm_${c.id}_${idx}`,
-                          phone:
-                            (c.phoneNumber || '').replace(/\s+/g, '') ||
-                            (c.telegramUsername ? `@${c.telegramUsername.replace(/^@+/, '')}` : String(c.telegramUid || '')),
-                          firstName: (c.name || '').trim() || `Contact ${idx + 1}`,
-                          username: c.telegramUsername ? c.telegramUsername.replace(/^@+/, '') : undefined,
-                          userId: c.telegramUid || undefined,
-                          source: c.group || 'Contact Management',
-                        }));
-                      if (targets.length === 0) {
-                        setAudienceSavedToast('Selected contacts do not contain phone numbers or Telegram handles.');
-                        setTimeout(() => setAudienceSavedToast(null), 3500);
+                      const eligible = chosen.filter(
+                        (c) => c.optInStatus !== 'opted_out' && c.optInStatus !== 'dnc_suppressed'
+                      );
+                      if (eligible.length === 0) {
+                        setAudienceSavedToast('All selected contacts have opted out and cannot receive broadcasts.');
+                        setTimeout(() => setAudienceSavedToast(null), 4000);
                         return;
                       }
-                      onSendToTelethonEngine(targets);
+                      onSendToBroadcast(eligible);
                     }}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1"
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 text-white inline-flex items-center gap-1 shadow-sm"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    <span>Add to Telethon Dispatch ({selectedContactIds.length})</span>
+                    <span>Send to Broadcast ({selectedContactIds.length})</span>
+                  </button>
+                )}
+
+                {onSendToCampaign && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen = contacts.filter((c) => selectedContactIds.includes(c.id));
+                      const eligible = chosen.filter(
+                        (c) => c.optInStatus !== 'opted_out' && c.optInStatus !== 'dnc_suppressed'
+                      );
+                      if (eligible.length === 0) {
+                        setAudienceSavedToast('All selected contacts have opted out and cannot be added to campaigns.');
+                        setTimeout(() => setAudienceSavedToast(null), 4000);
+                        return;
+                      }
+                      onSendToCampaign(eligible);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1 shadow-sm"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Send to Campaign ({selectedContactIds.length})</span>
                   </button>
                 )}
               </div>
@@ -2357,6 +2531,34 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {onDeduplicateContacts && (
+        <DuplicateContactsModal
+          isOpen={isDuplicatesModalOpen}
+          resolvedDuplicateGroups={resolvedDuplicateGroups}
+          totalDuplicateContactCount={totalDuplicateContactCount}
+          selectedDuplicateIds={selectedDuplicateIds}
+          dupErrorMsg={dupErrorMsg}
+          confirmDupDeleteMode={confirmDupDeleteMode}
+          isDeduplicating={isDeduplicating}
+          chats={chats}
+          onClose={() => {
+            setConfirmDupDeleteMode(null);
+            setIsDuplicatesModalOpen(false);
+          }}
+          onSetConfirmMode={setConfirmDupDeleteMode}
+          onToggleSelectAll={() => {
+            const allIds = resolvedDuplicateGroups.flatMap((g) => g.duplicateIds);
+            setSelectedDuplicateIds((prev) => (prev.length === allIds.length ? [] : allIds));
+          }}
+          onToggleGroupDups={handleToggleGroupDups}
+          onToggleSelectDup={handleToggleSelectDup}
+          onKeepAsOriginal={(groupId, newKeepId, prevKeepId) => {
+            setDupKeepOverrides((prev) => ({ ...prev, [groupId]: newKeepId }));
+            setSelectedDuplicateIds((prev) => [...prev.filter((id) => id !== newKeepId), prevKeepId]);
+          }}
+          onExecuteDeduplicate={(mode) => void handleExecuteDeduplicate(mode)}
+        />
       )}
     </div>
   );
