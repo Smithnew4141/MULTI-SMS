@@ -172,7 +172,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={width ? { width: `${width}px` } : undefined}
-      className={`${width ? '' : 'w-64 '}flex-shrink-0 min-h-0 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex flex-col justify-between select-none transition-[width] duration-75 relative z-30`}
+      className={`${width ? '' : 'w-64 '}flex-shrink-0 min-h-0 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex flex-col justify-between select-none transition-[width] duration-75 relative z-[45]`}
     >
       <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1">
         {/* Compact Top Title shown above the Admin Console bar when the main Header fades out */}
@@ -199,7 +199,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <div className="font-['Space_Grotesk',sans-serif] font-bold text-base tracking-[0.1em] leading-none text-neutral-900 dark:text-white truncate">
                 TELEPLUSE
               </div>
-              <div className="mt-1 flex items-center gap-1 font-['Plus_Jakarta_Sans',sans-serif] text-[10px] font-medium tracking-[0.04em] text-neutral-500 dark:text-neutral-400 truncate">
+              <div className="mt-1 flex items-center gap-1 font-['Plus_Jakarta_Sans',sans-serif] text-[11px] font-medium tracking-[0.03em] text-neutral-500 dark:text-neutral-400 truncate">
                 <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
                 <span className="truncate">Multi CRM Enterprise</span>
               </div>
@@ -218,19 +218,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={item.id}
               onClick={() => onSelectTab(item.id)}
-              className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13px] font-medium leading-tight transition-colors whitespace-nowrap ${
                 isActive
                   ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400'
                   : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900 hover:text-neutral-900 dark:hover:text-white'
               }`}
             >
-              <div className="flex items-center gap-2.5 truncate">
+              <div className="flex items-center gap-2.5 min-w-0 truncate">
                 <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-sky-500' : 'text-neutral-400 dark:text-neutral-500'}`} />
                 <span className="truncate">{item.label}</span>
               </div>
               {item.badge !== undefined && Number(item.badge) > 0 && (
                 <span
-                  className={`text-[11px] font-semibold tabular-nums px-1.5 py-0.2 rounded-full ${
+                  className={`text-[11px] font-semibold tabular-nums leading-none min-w-[20px] text-center px-1.5 py-0.5 rounded-full shrink-0 ${
                     isActive
                       ? 'bg-sky-500 text-white'
                       : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300'
@@ -406,7 +406,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div className="text-xs font-medium text-neutral-800 dark:text-neutral-200 leading-tight truncate">
                   {currentUser.name}
                 </div>
-                <div className={`text-[10px] uppercase tracking-wider truncate ${getRoleBadgeStyle(currentUser.role)}`}>
+                <div className={`text-[11px] uppercase tracking-wider leading-tight truncate ${getRoleBadgeStyle(currentUser.role)}`}>
                   {ROLE_LABELS[currentUser.role] || currentUser.role}
                 </div>
               </div>
@@ -420,18 +420,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {userDropdownOpen && (
             <div className="absolute left-0 bottom-full mb-2 w-64 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl py-2 z-50">
-              <div className="px-3 py-1.5 border-b border-neutral-100 dark:border-neutral-800">
-                <div className="text-xs font-semibold text-neutral-900 dark:text-white flex items-center justify-between">
+              <div className="px-3.5 py-2 border-b border-neutral-100 dark:border-neutral-800">
+                <div className="text-xs font-semibold text-neutral-900 dark:text-white flex items-center justify-between gap-2">
                   <span>Active Session</span>
-                  <span className="font-mono text-[10px] text-sky-500">@{currentUser.username}</span>
+                  <span className="font-mono text-[11px] text-sky-500">@{currentUser.username}</span>
                 </div>
-                <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                <div className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
                   {currentUser.email}
                 </div>
-                <div className="mt-1 text-[10px] text-neutral-400 dark:text-neutral-500">
+                <div className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
                   {currentUser.department}
                 </div>
-                <div className="mt-1.5 text-[10px] font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 rounded">
+                <div className="mt-1.5 text-[11px] leading-snug font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-1.5 rounded">
                   {currentUser.role === 'super_admin'
                     ? 'Super Admin: Full website settings, admin provisioning, platform integrations, campaigns, live chat & history'
                     : currentUser.role === 'admin'

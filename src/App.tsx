@@ -3,22 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense, lazy } from 'react';
 import { GripVertical, Maximize2, Minimize2, RotateCcw, BellRing, X, AlertTriangle, Move } from 'lucide-react';
 import { Header } from './components/Header';
 import { Sidebar, TabId } from './components/Sidebar';
 import { DashboardOverview } from './components/DashboardOverview';
-import { CampaignManager } from './components/CampaignManager';
-import { IntegrationsView } from './components/IntegrationsView';
-import { PhoneFilterView } from './components/PhoneFilterView';
-import { ContactManager } from './components/ContactManager';
 import {
   buildAudienceFromSelectedContacts,
   buildBroadcastImportFromContacts,
 } from './utils/contactActions';
-import { LiveChatView } from './components/LiveChatView';
-import { WordPressIntegration } from './components/WordPressIntegration';
-import { CloudStorageView } from './components/CloudStorageView';
 import {
   LoginView,
   BootstrapAdminPayload,
@@ -30,16 +23,55 @@ import {
   AdminResetRequestCodeResult,
   AdminResetConfirmResult,
 } from './components/LoginView';
-import {
-  RoleManagementView,
+import type {
   CreateTeamUserPayload,
   UpdateTeamUserPayload,
   UpdateAdminCredentialsPayload,
 } from './components/RoleManagementView';
-import { AuditLogsView } from './components/AuditLogsView';
-import { LandingPage } from './components/LandingPage';
 import { NotificationBell } from './components/NotificationBell';
-import { AppearanceSettingsModal } from './components/AppearanceSettingsModal';
+
+const CampaignManager = lazy(() =>
+  import('./components/CampaignManager').then((m) => ({ default: m.CampaignManager }))
+);
+const IntegrationsView = lazy(() =>
+  import('./components/IntegrationsView').then((m) => ({ default: m.IntegrationsView }))
+);
+const PhoneFilterView = lazy(() =>
+  import('./components/PhoneFilterView').then((m) => ({ default: m.PhoneFilterView }))
+);
+const ContactManager = lazy(() =>
+  import('./components/ContactManager').then((m) => ({ default: m.ContactManager }))
+);
+const LiveChatView = lazy(() =>
+  import('./components/LiveChatView').then((m) => ({ default: m.LiveChatView }))
+);
+const WordPressIntegration = lazy(() =>
+  import('./components/WordPressIntegration').then((m) => ({ default: m.WordPressIntegration }))
+);
+const CloudStorageView = lazy(() =>
+  import('./components/CloudStorageView').then((m) => ({ default: m.CloudStorageView }))
+);
+const RoleManagementView = lazy(() =>
+  import('./components/RoleManagementView').then((m) => ({ default: m.RoleManagementView }))
+);
+const AuditLogsView = lazy(() =>
+  import('./components/AuditLogsView').then((m) => ({ default: m.AuditLogsView }))
+);
+const LandingPage = lazy(() =>
+  import('./components/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const AppearanceSettingsModal = lazy(() =>
+  import('./components/AppearanceSettingsModal').then((m) => ({ default: m.AppearanceSettingsModal }))
+);
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="flex-1 min-h-[280px] h-full w-full flex items-center justify-center">
+    <div className="flex items-center gap-2.5 text-xs text-neutral-500 dark:text-neutral-400">
+      <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+      <span>Loading...</span>
+    </div>
+  </div>
+);
 import {
   AppearancePreferences,
   AutoCachePreferences,
@@ -462,7 +494,7 @@ export default function App() {
     initialParsedRoute.activeTab || 'dashboard'
   );
   const [selectedChatContactId, setSelectedChatContactId] = useState<string>(
-    initialParsedRoute.chatContactId || 'c_01'
+    initialParsedRoute.chatContactId || ''
   );
   const [telethonTargets, setTelethonTargets] = useState<TelethonQueuedTarget[]>(() => {
     try {
@@ -838,7 +870,8 @@ export default function App() {
       .then((data) => {
         if (!active) return;
         if (data?.success && data?.user) {
-          applyAuthenticatedSession(data.user, data.token || savedToken || '', true);
+          // Always land admins/super admins on Dashboard and members on full-screen Live Chat on initial load
+          applyAuthenticatedSession(data.user, data.token || savedToken || '', false);
         } else {
           try {
             window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
@@ -1745,19 +1778,23 @@ export default function App() {
     };
   }, [layoutEditMode]);
 
-  // Apply persisted global card layouts whenever activeTab changes
+  // Apply persisted global card layouts whenever activeTab changes (skipped when none exist)
   useEffect(() => {
+    const saved = loadAllSectionLayouts();
+    const prefix = `auto_${activeTab}_`;
+    const hasSavedForTab = Object.keys(saved).some((k) => k.startsWith(prefix));
+    if (!hasSavedForTab && !layoutEditMode) return;
+
     const timer = window.setTimeout(() => {
       const container = mainContentRef.current;
       if (!container) return;
-      const saved = loadAllSectionLayouts();
       const cards = container.querySelectorAll<HTMLElement>(
         '.rounded-2xl.border, .rounded-xl.border'
       );
       cards.forEach((el, idx) => {
         if (el.closest('[data-tp-resizable="true"]') || el.hasAttribute('data-tp-resizable')) return;
         if (el.tagName === 'BUTTON' || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
-        const key = `auto_${activeTab}_${idx}`;
+        const key = `${prefix}${idx}`;
         el.dataset.tpAutoLayoutKey = key;
         const cfg = saved[key];
         if (cfg) {
@@ -1770,7 +1807,7 @@ export default function App() {
       });
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [activeTab]);
+  }, [activeTab, layoutEditMode]);
 
   // Global drag-to-move/resize handler for any card edge when Layout Edit Mode is ON
   useEffect(() => {
@@ -2656,53 +2693,47 @@ export default function App() {
     };
   }, [isLoggedIn, authToken]);
 
-  // Persistence effects — gate shared CRM localStorage writes to Super Admin & Admin sessions
-  // so scoped Editor/Moderator/Member tabs never overwrite full localStorage CRM cache.
+  // Debounced persistence — gate shared CRM localStorage writes to Super Admin & Admin sessions
+  // and batch JSON.stringify writes so typing/SSE events never stall the main thread.
   const canPersistSharedLocalCrm =
     isLoggedIn &&
     (currentUser.role === 'super_admin' || currentUser.role === 'admin');
   useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setContacts(contacts);
-  }, [contacts, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setCampaigns(campaigns);
-  }, [campaigns, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setChats(chats);
-  }, [chats, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setAutoResponses(autoResponses);
-  }, [autoResponses, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setWebhooks(webhooks);
-  }, [webhooks, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setWebhookLogs(webhookLogs);
-  }, [webhookLogs, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setWordPressConfig(wpConfig);
-  }, [wpConfig, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setGoogleSync(googleSync);
-  }, [googleSync, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setBotConfig(botConfig);
-  }, [botConfig, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setUserbotSessions(userbotSessions);
-  }, [userbotSessions, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setAudienceLists(audienceLists);
-  }, [audienceLists, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setCampaignBackups(campaignBackups);
-  }, [campaignBackups, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setCloudFiles(cloudFiles);
-  }, [cloudFiles, canPersistSharedLocalCrm]);
-  useEffect(() => {
-    if (canPersistSharedLocalCrm) storageService.setModeratorRouting(moderatorRouting);
-  }, [moderatorRouting, canPersistSharedLocalCrm]);
+    if (!canPersistSharedLocalCrm) return;
+    const t = window.setTimeout(() => {
+      storageService.setContacts(contacts);
+      storageService.setCampaigns(campaigns);
+      storageService.setChats(chats);
+      storageService.setAutoResponses(autoResponses);
+      storageService.setWebhooks(webhooks);
+      storageService.setWebhookLogs(webhookLogs);
+      storageService.setWordPressConfig(wpConfig);
+      storageService.setGoogleSync(googleSync);
+      storageService.setBotConfig(botConfig);
+      storageService.setUserbotSessions(userbotSessions);
+      storageService.setAudienceLists(audienceLists);
+      storageService.setCampaignBackups(campaignBackups);
+      storageService.setCloudFiles(cloudFiles);
+      storageService.setModeratorRouting(moderatorRouting);
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [
+    canPersistSharedLocalCrm,
+    contacts,
+    campaigns,
+    chats,
+    autoResponses,
+    webhooks,
+    webhookLogs,
+    wpConfig,
+    googleSync,
+    botConfig,
+    userbotSessions,
+    audienceLists,
+    campaignBackups,
+    cloudFiles,
+    moderatorRouting,
+  ]);
 
   const handleLanguageChange = (_newLang: SupportedLanguage) => {
     setLang('en');
@@ -2731,6 +2762,7 @@ export default function App() {
     setSignupRequests([]);
     setIsLoggedIn(false);
     setIsFullScreen(false);
+    setActiveTab('dashboard');
     setViewMode('portal');
     setAuditLogs(storageService.getAuditLogs());
     // Do NOT wipe shared CRM/chats/localStorage on logout, and ONLY signOut Firebase if Google-linked Super Admin/Admin logs out.
@@ -5478,7 +5510,13 @@ export default function App() {
       };
 
       scheduleReappear();
-      const onActivity = () => scheduleReappear();
+      let lastActivityTs = Date.now();
+      const onActivity = () => {
+        const now = Date.now();
+        if (now - lastActivityTs < 1000) return;
+        lastActivityTs = now;
+        scheduleReappear();
+      };
       const activityEvents: (keyof WindowEventMap)[] = [
         'pointerdown',
         'keydown',
@@ -5527,7 +5565,7 @@ export default function App() {
         setLiveIntegrationsRoute(parsed.integrations);
       }
     },
-    [currentUser.role]
+    [currentUser]
   );
 
   useEffect(() => {
@@ -5550,7 +5588,7 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [currentUser.role]);
+  }, [currentUser]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -5611,15 +5649,23 @@ export default function App() {
     if (canAccessTab('live_chat')) {
       for (const c of contacts) {
         if (c.isArchived) continue;
-        const thread = chats[c.id] || [];
-        const unreadMsgs = thread.filter((m) => m.sender === 'contact' && m.status !== 'read');
-        if (unreadMsgs.length > 0) {
-          const latest = unreadMsgs[unreadMsgs.length - 1];
+        const thread = chats[c.id];
+        if (!thread || thread.length === 0) continue;
+        let unreadCount = 0;
+        let latest: ChatMessage | null = null;
+        for (let i = 0; i < thread.length; i++) {
+          const m = thread[i];
+          if (m.sender === 'contact' && m.status !== 'read') {
+            unreadCount += 1;
+            latest = m;
+          }
+        }
+        if (unreadCount > 0 && latest) {
           list.push({
             id: `chat_unread_${c.id}_${latest.id}`,
             category: 'chat',
             severity: 'info',
-            title: `${unreadMsgs.length} Unread Message${unreadMsgs.length > 1 ? 's' : ''} · ${c.name}`,
+            title: `${unreadCount} Unread Message${unreadCount > 1 ? 's' : ''} · ${c.name}`,
             message: latest.text,
             timestamp: latest.timestamp,
             targetTab: 'live_chat',
@@ -5863,19 +5909,21 @@ export default function App() {
   if (viewMode === 'website') {
     return (
       <>
-        <LandingPage
-          lang={lang}
-          onLanguageChange={handleLanguageChange}
-          siteLang={siteLang}
-          onSiteLanguageChange={handleSiteLanguageChange}
-          isTranslatingSite={isTranslatingSite}
-          notificationBell={renderNotificationBell('dark')}
-          onEnterPortal={() => setViewMode('portal')}
-          onOpenQuickFilter={() => {
-            setViewMode('portal');
-            if (canAccessTab('phone_filter')) setActiveTab('phone_filter');
-          }}
-        />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <LandingPage
+            lang={lang}
+            onLanguageChange={handleLanguageChange}
+            siteLang={siteLang}
+            onSiteLanguageChange={handleSiteLanguageChange}
+            isTranslatingSite={isTranslatingSite}
+            notificationBell={renderNotificationBell('dark')}
+            onEnterPortal={() => setViewMode('portal')}
+            onOpenQuickFilter={() => {
+              setViewMode('portal');
+              if (canAccessTab('phone_filter')) setActiveTab('phone_filter');
+            }}
+          />
+        </Suspense>
         {toastNotification && (
           <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] w-[calc(100vw-2rem)] max-w-md rounded-xl border border-sky-500/40 bg-neutral-900/95 text-white p-3.5 shadow-2xl backdrop-blur-md flex items-start gap-3">
             <BellRing className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
@@ -6032,7 +6080,7 @@ export default function App() {
           className={
             effectiveTab === 'live_chat'
               ? 'flex-1 min-h-0 overflow-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
-              : 'flex-1 min-h-0 overflow-y-auto flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
+              : 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
           }
         >
           {/* Sticky Dismissible Google Maps Quota Exceeded Banner (Case A Demo Project Guard) */}
@@ -6068,7 +6116,7 @@ export default function App() {
 
           {/* Main Dashboard Workspace Controls: Hidden on Live Chat (merged into Live Chat bar) and Member locked full-screen chat mode */}
           {!isMemberLockedFullScreen && effectiveTab !== 'live_chat' && (
-            <div className="shrink-0 px-4 py-1.5 border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 text-xs z-20">
+            <div className="shrink-0 px-4 sm:px-5 py-2 border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 text-xs z-20">
               <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
                 <span className="font-semibold text-neutral-800 dark:text-neutral-100">
                   {({
@@ -6172,7 +6220,7 @@ export default function App() {
 
           <div
             style={
-              isMemberLockedFullScreen
+              effectiveFullScreen || effectiveTab === 'live_chat'
                 ? undefined
                 : {
                     paddingTop: `${workspaceMargins.top}px`,
@@ -6189,12 +6237,14 @@ export default function App() {
           >
             <div
               style={{
-                width: isMemberLockedFullScreen ? '100%' : `${moduleWidthPct}%`,
-                zoom: isMemberLockedFullScreen ? 1 : moduleScale / 100,
+                width: effectiveFullScreen ? '100%' : `${moduleWidthPct}%`,
+                ...(!effectiveFullScreen && moduleScale !== 100
+                  ? { zoom: moduleScale / 100 }
+                  : {}),
               }}
               className={
                 effectiveTab === 'live_chat'
-                  ? 'h-full min-h-0 flex flex-col relative transition-[width] duration-75'
+                  ? 'w-full h-full min-h-0 flex flex-col relative transition-[width] duration-75'
                   : 'w-full relative transition-[width] duration-75'
               }
             >
@@ -6343,6 +6393,7 @@ export default function App() {
               />
             )}
 
+            <Suspense fallback={<TabLoadingFallback />}>
             {effectiveTab === 'campaigns' && canAccessTab('campaigns') && (
               <CampaignManager
                 campaigns={campaigns}
@@ -6688,6 +6739,7 @@ export default function App() {
                 onClearAllLogs={handleClearAllAuditLogs}
               />
             )}
+            </Suspense>
             </div>
           </div>
         </main>
@@ -6725,16 +6777,20 @@ export default function App() {
       )}
 
       {/* Custom Theme, Toggle, Tone, Sizing & Auto Cache Clear Modal (Top-Center) */}
-      <AppearanceSettingsModal
-        open={showAppearanceModal}
-        onClose={() => setShowAppearanceModal(false)}
-        appearance={appearance}
-        onAppearanceChange={setAppearance}
-        autoCache={autoCache}
-        onAutoCacheChange={setAutoCache}
-        onClearCacheNow={handleClearCache}
-        onApplyThemeMode={(mode) => setTheme(mode)}
-      />
+      {showAppearanceModal && (
+        <Suspense fallback={null}>
+          <AppearanceSettingsModal
+            open={showAppearanceModal}
+            onClose={() => setShowAppearanceModal(false)}
+            appearance={appearance}
+            onAppearanceChange={setAppearance}
+            autoCache={autoCache}
+            onAutoCacheChange={setAutoCache}
+            onClearCacheNow={handleClearCache}
+            onApplyThemeMode={(mode) => setTheme(mode)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

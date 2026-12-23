@@ -245,10 +245,10 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold text-neutral-900 dark:text-white">
+          <h2 className="text-[15px] font-semibold text-neutral-900 dark:text-white leading-snug">
             CRM Performance &amp; Trend Analytics
           </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400">
+          <p className="text-[13px] text-neutral-500 dark:text-neutral-400 mt-0.5">
             Live metrics computed directly from CRM contacts, broadcast campaigns, and active chat threads
           </p>
         </div>
@@ -267,7 +267,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
         <div className="lg:col-span-4 min-w-0 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-neutral-900 dark:text-white">
                 <TrendingUp className="w-4 h-4 text-sky-500 shrink-0" />
                 <span className="truncate">Contact Growth Trend</span>
               </div>
@@ -352,7 +352,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={contactStageData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.18} vertical={false} />
-                  <XAxis dataKey="stage" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <Tooltip content={<AnalyticsTooltip />} />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -368,7 +368,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
         <div className="lg:col-span-4 min-w-0 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-neutral-900 dark:text-white">
                 <Target className="w-4 h-4 text-purple-500 shrink-0" />
                 <span className="truncate">Campaign Conversion Rate</span>
               </div>
@@ -392,7 +392,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart data={campaignConversionData} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.18} vertical={false} />
-                  <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <Tooltip content={<AnalyticsTooltip />} />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
@@ -428,7 +428,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
         <div className="lg:col-span-4 min-w-0 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex flex-col justify-between gap-4">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-900 dark:text-white">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-neutral-900 dark:text-white">
                 <MessageSquare className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span className="truncate">Total Active Message Volume</span>
               </div>
@@ -473,7 +473,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={messageVolumeSummary.bySource} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.18} vertical={false} />
-                  <XAxis dataKey="channel" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="channel" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <Tooltip content={<AnalyticsTooltip />} />
                   <Bar dataKey="volume" name="Message Volume" radius={[4, 4, 0, 0]} barSize={28}>
@@ -487,7 +487,7 @@ export const DashboardAnalyticsCharts: React.FC<DashboardAnalyticsChartsProps> =
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={messageVolumeSummary.bySession} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#94a3b8" strokeOpacity={0.18} vertical={false} />
-                  <XAxis dataKey="session" tick={{ fontSize: 10, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
+                  <XAxis dataKey="session" tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 11, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <Tooltip content={<AnalyticsTooltip />} />
                   <Legend wrapperStyle={{ fontSize: '11px' }} />

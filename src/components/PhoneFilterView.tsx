@@ -2320,7 +2320,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                         >
                           <PlatformLogo platform={p} size={14} />
                           <span>{getPlatformMeta(p).name}</span>
-                          <span className="px-1.5 py-0.2 rounded-full bg-black/15 dark:bg-white/15 text-[10px] font-mono">
+                          <span className="px-1.5 py-0.5 leading-none rounded-full bg-black/15 dark:bg-white/15 text-[11px] font-mono">
                             {count}
                           </span>
                         </button>
@@ -3132,7 +3132,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                             <div className="font-semibold text-neutral-900 dark:text-white flex items-center gap-1.5">
                               <span>{conn.label}</span>
                               {conn.isActive && (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold uppercase">
+                                <span className="px-1.5 py-0.5 leading-none rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase">
                                   Active
                                 </span>
                               )}
@@ -3410,7 +3410,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                         >
                           <PlatformLogo platform={plat.badgePlatform} size={14} />
                           <span>{plat.label}</span>
-                          <span className="px-1.5 py-0.2 rounded-full bg-black/15 dark:bg-white/15 text-[10px] font-mono">
+                          <span className="px-1.5 py-0.5 leading-none rounded-full bg-black/15 dark:bg-white/15 text-[11px] font-mono">
                             {count}
                           </span>
                         </button>

@@ -192,7 +192,7 @@ export const ChatLanguagePicker: React.FC<ChatLanguagePickerProps> = ({
                     </span>
                   )}
                 </div>
-                <span className="text-[9px] font-mono uppercase text-neutral-400 shrink-0">
+                <span className="text-[10px] font-mono uppercase text-neutral-400 shrink-0">
                   {lang.code}
                 </span>
               </button>

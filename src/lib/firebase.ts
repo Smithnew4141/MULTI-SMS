@@ -75,4 +75,6 @@ async function testConnection() {
   }
 }
 
-testConnection();
+if (auth.currentUser) {
+  void testConnection();
+}

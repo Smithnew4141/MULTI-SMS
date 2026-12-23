@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Send,
   Search,
@@ -1850,52 +1850,72 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
 
   const normalizedSearch = chatSearch.trim().toLowerCase();
 
-  const matchingChatContacts = scopedViewContacts.filter((c) => {
-    const contactPlat: MessagingPlatform = c.platform || 'telegram';
-    if (platformFilter !== 'all' && contactPlat !== platformFilter) return false;
-    if (!showArchived) {
-      if (inboxFilter === 'active_chats' && (chats[c.id]?.length || 0) === 0) return false;
-      if (inboxFilter === 'unread' && getUnreadCount(c.id) === 0) return false;
-      if (!isModerator && !isViewer) {
-        if (inboxFilter === 'unassigned' && c.assignedModeratorId) return false;
-        if (inboxFilter === 'assigned' && !c.assignedModeratorId) return false;
-        if (inboxFilter === 'opted_out' && c.optInStatus !== 'opted_out' && c.optInStatus !== 'dnc_suppressed')
-          return false;
+  const filteredChatContacts = useMemo(() => {
+    const matching = scopedViewContacts.filter((c) => {
+      const contactPlat: MessagingPlatform = c.platform || 'telegram';
+      if (platformFilter !== 'all' && contactPlat !== platformFilter) return false;
+      if (!showArchived) {
+        if (inboxFilter === 'active_chats' && (chats[c.id]?.length || 0) === 0) return false;
+        if (inboxFilter === 'unread' && getUnreadCount(c.id) === 0) return false;
+        if (!isModerator && !isViewer) {
+          if (inboxFilter === 'unassigned' && c.assignedModeratorId) return false;
+          if (inboxFilter === 'assigned' && !c.assignedModeratorId) return false;
+          if (inboxFilter === 'opted_out' && c.optInStatus !== 'opted_out' && c.optInStatus !== 'dnc_suppressed')
+            return false;
+        }
       }
+      if (!normalizedSearch) return true;
+
+      const contactMatches =
+        c.name.toLowerCase().includes(normalizedSearch) ||
+        c.phoneNumber.toLowerCase().includes(normalizedSearch) ||
+        (c.company && c.company.toLowerCase().includes(normalizedSearch)) ||
+        (c.telegramUsername && c.telegramUsername.toLowerCase().includes(normalizedSearch));
+
+      if (contactMatches) return true;
+
+      const recentMessages = chats[c.id] || [];
+      return recentMessages.some(
+        (m) =>
+          String(m.text ?? '').toLowerCase().includes(normalizedSearch) ||
+          (m.attachment?.name && m.attachment.name.toLowerCase().includes(normalizedSearch))
+      );
+    });
+
+    // Precompute unread count and latest timestamp once per contact (avoids O(N log N * M) sorting work)
+    const meta = new Map<string, { unread: number; ts: number }>();
+    for (const c of matching) {
+      meta.set(c.id, {
+        unread: unreadFirst ? getUnreadCount(c.id) : 0,
+        ts: getLatestMessageTsMs(c.id),
+      });
     }
-    if (!normalizedSearch) return true;
 
-    const contactMatches =
-      c.name.toLowerCase().includes(normalizedSearch) ||
-      c.phoneNumber.toLowerCase().includes(normalizedSearch) ||
-      (c.company && c.company.toLowerCase().includes(normalizedSearch)) ||
-      (c.telegramUsername && c.telegramUsername.toLowerCase().includes(normalizedSearch));
-
-    if (contactMatches) return true;
-
-    const recentMessages = chats[c.id] || [];
-    return recentMessages.some(
-      (m) =>
-        String(m.text ?? '').toLowerCase().includes(normalizedSearch) ||
-        (m.attachment?.name && m.attachment.name.toLowerCase().includes(normalizedSearch))
-    );
-  });
-
-  const filteredChatContacts = [...matchingChatContacts].sort((a, b) => {
-    if (unreadFirst) {
-      const unreadA = getUnreadCount(a.id);
-      const unreadB = getUnreadCount(b.id);
-      if (unreadA > 0 && unreadB === 0) return -1;
-      if (unreadB > 0 && unreadA === 0) return 1;
-      if (unreadA !== unreadB) return unreadB - unreadA;
-    }
-    const tsA = getLatestMessageTsMs(a.id);
-    const tsB = getLatestMessageTsMs(b.id);
-    if (tsA > 0 && tsB === 0) return -1;
-    if (tsB > 0 && tsA === 0) return 1;
-    if (tsA !== tsB) return tsB - tsA;
-    return 0;
-  });
+    return [...matching].sort((a, b) => {
+      const ma = meta.get(a.id)!;
+      const mb = meta.get(b.id)!;
+      if (unreadFirst) {
+        if (ma.unread > 0 && mb.unread === 0) return -1;
+        if (mb.unread > 0 && ma.unread === 0) return 1;
+        if (ma.unread !== mb.unread) return mb.unread - ma.unread;
+      }
+      if (ma.ts > 0 && mb.ts === 0) return -1;
+      if (mb.ts > 0 && ma.ts === 0) return 1;
+      if (ma.ts !== mb.ts) return mb.ts - ma.ts;
+      return 0;
+    });
+  }, [
+    scopedViewContacts,
+    platformFilter,
+    showArchived,
+    inboxFilter,
+    chats,
+    manualUnreadMap,
+    isModerator,
+    isViewer,
+    normalizedSearch,
+    unreadFirst,
+  ]);
 
   const visibleMessages = inChatQuery.trim()
     ? currentMessages.filter((m) => String(m.text ?? '').toLowerCase().includes(inChatQuery.toLowerCase()))
@@ -1924,14 +1944,25 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     },
   ];
 
-  const activeEmojiList = emojiSearch.trim()
-    ? EMOJI_CATEGORIES.flatMap((c) => c.emojis).filter((em, idx, arr) => {
-        if (arr.indexOf(em) !== idx) return false;
+  const activeEmojiList = useMemo(() => {
+    if (!emojiSearch.trim()) {
+      return EMOJI_CATEGORIES.find((c) => c.id === emojiCategory)?.emojis || EMOJI_CATEGORIES[0].emojis;
+    }
+    const q = emojiSearch.toLowerCase();
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const cat of EMOJI_CATEGORIES) {
+      for (const em of cat.emojis) {
+        if (seen.has(em)) continue;
         const kw = EMOJI_KEYWORDS[em] || '';
-        const q = emojiSearch.toLowerCase();
-        return kw.includes(q) || em.includes(q);
-      })
-    : EMOJI_CATEGORIES.find((c) => c.id === emojiCategory)?.emojis || EMOJI_CATEGORIES[0].emojis;
+        if (kw.includes(q) || em.includes(q)) {
+          seen.add(em);
+          out.push(em);
+        }
+      }
+    }
+    return out;
+  }, [emojiSearch, emojiCategory]);
 
   const activeRoutingTargetId =
     assignableUsers.find((u) => u.id === routingTargetModId)?.id ||
@@ -2029,7 +2060,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                 <Inbox className="w-3.5 h-3.5" />
                 <span>Live Inbox ({roleScopedContacts.length})</span>
                 {totalUnreadThreadsCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums bg-[#3390EC] text-white">
+                  <span className="px-1.5 py-0.5 leading-none rounded-full text-[11px] font-bold tabular-nums bg-[#3390EC] text-white">
                     {totalUnreadThreadsCount}
                   </span>
                 )}
@@ -2418,7 +2449,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                 <span>Live Inbox ({roleScopedContacts.length})</span>
                 {totalUnreadThreadsCount > 0 && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                    className={`px-1.5 py-0.5 leading-none rounded-full text-[11px] font-bold tabular-nums ${
                       viewMode === 'inbox' ? 'bg-white/25 text-white' : 'bg-[#3390EC] text-white'
                     }`}
                   >
@@ -2700,7 +2731,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                             <span
                               data-no-translate="true"
                               title={`Outgoing send language: ${getLanguageByCode(perChatSendLang[contact.id]).name}`}
-                              className={`px-1 rounded text-[9px] font-semibold uppercase tracking-wide flex-shrink-0 ${
+                              className={`px-1.5 py-0.5 leading-none rounded text-[10px] font-semibold uppercase tracking-wide flex-shrink-0 ${
                                 isSelected
                                   ? 'bg-white/20 text-white'
                                   : 'bg-[#3390EC]/15 text-[#3390EC] dark:text-sky-300'
@@ -2711,7 +2742,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                           )}
                           {inactive && !archived && (
                             <span
-                              className={`px-1 rounded text-[9px] font-semibold uppercase tracking-wide flex-shrink-0 ${
+                              className={`px-1.5 py-0.5 leading-none rounded text-[10px] font-semibold uppercase tracking-wide flex-shrink-0 ${
                                 isSelected
                                   ? 'bg-white/20 text-white'
                                   : 'bg-neutral-200/80 dark:bg-[#242F3D] text-neutral-600 dark:text-neutral-400'
@@ -4026,7 +4057,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                           <span>{msg.attachment.name}</span>
                                         </div>
                                       )}
-                                      <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/65 text-white text-[9px] font-bold tracking-wider">
+                                      <span className="pointer-events-none absolute top-2 left-2 px-1.5 py-0.5 leading-none rounded bg-black/65 text-white text-[10px] font-bold tracking-wider">
                                         GIF
                                       </span>
                                     </div>

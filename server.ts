@@ -9,6 +9,7 @@ import fs from 'fs';
 import net from 'net';
 import tls from 'tls';
 import dns from 'dns';
+import zlib from 'zlib';
 import { spawn } from 'child_process';
 import { TelegramClient, Api } from 'telegram';
 import { NewMessage } from 'telegram/events/index.js';
@@ -227,6 +228,39 @@ app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
     return res.status(400).json({ success: false, error: 'Invalid JSON request payload.' });
   }
   next(err);
+});
+
+// Lightweight zero-dependency gzip compression for JSON & text API responses (skips SSE & small payloads)
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (
+    !acceptEncoding.includes('gzip') ||
+    req.method === 'HEAD' ||
+    req.path === '/api/events'
+  ) {
+    return next();
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    try {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origJson(body);
+      }
+      const raw = JSON.stringify(body);
+      if (!raw || raw.length < 1024) {
+        return origJson(body);
+      }
+      const compressed = zlib.gzipSync(raw, { level: 6 });
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.end(compressed);
+    } catch {
+      return origJson(body);
+    }
+  }) as Response['json'];
+  next();
 });
 
 // Enable strict security headers & scoped CORS (same-origin for private APIs; wildcard only for public webhooks)
@@ -31250,9 +31284,19 @@ async function start() {
     const distDir = path.resolve(process.cwd(), 'dist');
     const publicDir = path.resolve(process.cwd(), 'public');
     const indexHtml = path.join(distDir, 'index.html');
-    app.use(express.static(distDir));
+    const assetsDir = path.join(distDir, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      app.use(
+        '/assets',
+        express.static(assetsDir, {
+          maxAge: '365d',
+          immutable: true,
+        })
+      );
+    }
+    app.use(express.static(distDir, { maxAge: '1h' }));
     if (fs.existsSync(publicDir)) {
-      app.use(express.static(publicDir));
+      app.use(express.static(publicDir, { maxAge: '1h' }));
     }
     app.get('*', (_req: Request, res: Response) => {
       if (fs.existsSync(indexHtml)) {

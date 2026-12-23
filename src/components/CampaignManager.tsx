@@ -1690,7 +1690,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                         ? '\n\nReply STOP or /unsubscribe to opt out.'
                         : ''}
                     </div>
-                    <div className="text-[9px] text-right text-neutral-400 flex items-center justify-end gap-1">
+                    <div className="text-[10px] text-right text-neutral-400 flex items-center justify-end gap-1">
                       <span>Now</span>
                       <CheckCircle2 className="w-2.5 h-2.5 text-sky-500" />
                     </div>

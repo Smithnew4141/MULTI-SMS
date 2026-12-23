@@ -1391,7 +1391,7 @@ export const AutomationAndVaultPanel: React.FC<AutomationAndVaultPanelProps> = (
                       {new Date(log.timestamp).toLocaleTimeString()}
                     </span>
                     <span
-                      className={`px-1.5 py-0.5 rounded uppercase text-[9px] font-bold ${
+                      className={`px-1.5 py-0.5 leading-none rounded uppercase text-[10px] font-bold ${
                         log.level === 'success'
                           ? 'bg-emerald-500/15 text-emerald-500'
                           : log.level === 'warning'

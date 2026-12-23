@@ -118,13 +118,13 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <div
       aria-hidden={autoHidden}
-      className={`shrink-0 relative z-40 overflow-hidden transition-[max-height,opacity,transform] duration-700 ease-in-out ${
+      className={`shrink-0 relative z-40 transition-[max-height,opacity,transform] duration-700 ease-in-out ${
         autoHidden
-          ? 'max-h-0 opacity-0 -translate-y-4 pointer-events-none'
-          : 'max-h-28 opacity-100 translate-y-0'
+          ? 'max-h-0 opacity-0 -translate-y-4 overflow-hidden pointer-events-none'
+          : 'max-h-28 opacity-100 translate-y-0 overflow-visible'
       }`}
     >
-      <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-2.5 transition-colors">
+      <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-3 transition-colors">
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
         {/* Left: Quick switcher (Website vs Admin Portal) */}
         <div className="flex items-center justify-start min-w-0">
@@ -232,7 +232,7 @@ export const Header: React.FC<HeaderProps> = ({
                     <div className="text-xs font-medium text-neutral-800 dark:text-neutral-200 leading-tight">
                       {currentUser.name}
                     </div>
-                    <div className={`text-[10px] uppercase tracking-wider ${getRoleBadgeStyle(currentUser.role)}`}>
+                    <div className={`text-[11px] uppercase tracking-wider leading-tight ${getRoleBadgeStyle(currentUser.role)}`}>
                       {ROLE_LABELS[currentUser.role] || currentUser.role}
                     </div>
                   </div>
@@ -241,13 +241,13 @@ export const Header: React.FC<HeaderProps> = ({
 
                 {userDropdownOpen && (
                   <div className="absolute right-0 mt-1.5 w-72 rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-xl py-2 z-50">
-                    <div className="px-3 py-1.5 border-b border-neutral-100 dark:border-neutral-800">
-                      <div className="text-xs font-semibold text-neutral-900 dark:text-white flex items-center justify-between">
+                    <div className="px-3.5 py-2 border-b border-neutral-100 dark:border-neutral-800">
+                      <div className="text-xs font-semibold text-neutral-900 dark:text-white flex items-center justify-between gap-2">
                         <span>Active Session</span>
-                        <span className="font-mono text-[10px] text-sky-500">@{currentUser.username}</span>
+                        <span className="font-mono text-[11px] text-sky-500">@{currentUser.username}</span>
                       </div>
-                      <div className="text-[11px] text-neutral-500 dark:text-neutral-400">{currentUser.email}</div>
-                      <div className="mt-1 text-[10px] text-neutral-400 dark:text-neutral-500">
+                      <div className="mt-0.5 text-[11px] text-neutral-500 dark:text-neutral-400 truncate">{currentUser.email}</div>
+                      <div className="mt-1 text-[11px] text-neutral-400 dark:text-neutral-500">
                         Port: {currentUser.assignedPort} · {currentUser.department}
                       </div>
                     </div>

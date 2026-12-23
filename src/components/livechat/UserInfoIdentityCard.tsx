@@ -40,11 +40,11 @@ export const UserInfoIdentityCard: React.FC<UserInfoIdentityCardProps> = ({
   return (
     <div className="p-3 rounded-xl border border-neutral-200/80 dark:border-[#242F3D] bg-neutral-50/70 dark:bg-[#0E1621]/70 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-400 inline-flex items-center gap-1">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-400 inline-flex items-center gap-1">
           <MapPin className="w-3 h-3 text-[#3390EC]" />
           Identity &amp; Location
         </span>
-        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#3390EC]/15 text-[#3390EC] dark:text-sky-300">
+        <span className="text-[10px] font-semibold px-1.5 py-0.5 leading-none rounded bg-[#3390EC]/15 text-[#3390EC] dark:text-sky-300">
           {locationSourceLabel}
         </span>
       </div>

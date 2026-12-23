@@ -759,7 +759,7 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                       <span className="text-xs font-bold text-neutral-900 dark:text-white">
                         {reqItem.name}
                       </span>
-                      <span className="text-[11px] font-mono text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950 px-1.5 py-0.2 rounded">
+                      <span className="text-[11px] font-mono text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950 px-1.5 py-0.5 leading-none rounded">
                         @{reqItem.username}
                       </span>
                       <span
@@ -1350,20 +1350,20 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                         />
                         <span>{isUserOnline ? 'Online' : 'Offline'}</span>
                       </span>
-                      <span className="text-[11px] font-mono text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950 px-1.5 py-0.2 rounded font-semibold">
+                      <span className="text-[11px] font-mono text-sky-600 dark:text-sky-400 bg-sky-50 dark:bg-sky-950 px-1.5 py-0.5 leading-none rounded font-semibold">
                         @{user.username}
                       </span>
                       {user.googleLinked && (
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-semibold">
+                        <span className="text-[11px] px-1.5 py-0.5 leading-none rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 font-semibold">
                           Google AI Studio Linked
                         </span>
                       )}
                       {isSuspended ? (
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-semibold">
+                        <span className="text-[11px] px-1.5 py-0.5 leading-none rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 font-semibold">
                           Suspended
                         </span>
                       ) : (
-                        <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold">
+                        <span className="text-[11px] px-1.5 py-0.5 leading-none rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold">
                           Approved
                         </span>
                       )}
@@ -1742,11 +1742,11 @@ export const RoleManagementView: React.FC<RoleManagementViewProps> = ({
                           <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
                             {member.name}
                           </span>
-                          <span className="text-[10px] font-semibold uppercase px-1.5 py-0.2 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
+                          <span className="text-[11px] font-semibold uppercase px-1.5 py-0.5 leading-none rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
                             {member.role}
                           </span>
                           {isDefault && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 shrink-0">
+                            <span className="text-[11px] font-semibold px-1.5 py-0.5 leading-none rounded bg-purple-100 dark:bg-purple-950 text-purple-700 dark:text-purple-300 shrink-0">
                               Primary
                             </span>
                           )}

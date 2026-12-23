@@ -21,10 +21,10 @@ export const DEFAULT_SECTION_LAYOUT: SectionBoxLayout = {
 };
 
 export const DEFAULT_WORKSPACE_MARGINS: WorkspaceFrameMargins = {
-  top: 16,
-  right: 16,
+  top: 20,
+  right: 20,
   bottom: 24,
-  left: 16,
+  left: 20,
 };
 
 const SECTION_STORAGE_KEY = 'telepulse_section_layouts_v1';

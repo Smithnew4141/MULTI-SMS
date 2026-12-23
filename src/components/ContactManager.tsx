@@ -942,7 +942,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
         >
           <Users className="w-3.5 h-3.5" />
           <span>1. Contact List</span>
-          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-sky-700/50 text-sky-100">
+          <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-sky-700/50 text-sky-100">
             {contacts.length}
           </span>
         </button>
@@ -957,7 +957,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
         >
           <Layers className="w-3.5 h-3.5" />
           <span>2. Contact Groups</span>
-          <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+          <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
             {groups.length}
           </span>
         </button>

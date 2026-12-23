@@ -1214,7 +1214,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                         <span className="truncate">{p.name}</span>
                       </span>
                       <span
-                        className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold tabular-nums shrink-0 ${
+                        className={`text-[10px] px-1.5 py-0.5 leading-none rounded-full font-bold tabular-nums shrink-0 ${
                           readyCount > 0
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                             : 'bg-neutral-200/80 dark:bg-neutral-800 text-neutral-500'
@@ -1378,7 +1378,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                               />
                               <span className="font-semibold truncate">{conn.label}</span>
                               <span
-                                className={`text-[9px] px-1.5 py-0.5 rounded font-bold uppercase shrink-0 ${
+                                className={`text-[10px] px-1.5 py-0.5 leading-none rounded font-bold uppercase shrink-0 ${
                                   isSandbox
                                     ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
                                     : isBridge

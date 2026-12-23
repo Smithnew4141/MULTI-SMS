@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import {
   Send,
   CheckCircle2,
@@ -13,7 +13,9 @@ import {
   UserCheck,
   MessageSquare,
 } from 'lucide-react';
-import { DashboardAnalyticsCharts } from './DashboardAnalyticsCharts';
+const DashboardAnalyticsCharts = lazy(() =>
+  import('./DashboardAnalyticsCharts').then((m) => ({ default: m.DashboardAnalyticsCharts }))
+);
 import {
   Campaign,
   Contact,
@@ -60,6 +62,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   lang,
   onNavigateToCampaigns,
   onNavigateToPhoneFilter,
+  onNavigateToContacts,
   onNavigateToWordPress,
   onNavigateToMtproto,
 }) => {
@@ -121,14 +124,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   });
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 sm:p-6 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-neutral-900 dark:text-white">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900 dark:text-white">
             Telepluse Multi CRM Dashboard
           </h1>
-          <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 max-w-2xl leading-relaxed">
+          <p className="mt-1.5 text-[13px] text-neutral-500 dark:text-neutral-400 max-w-2xl leading-relaxed">
             Multi-session Userbot health monitoring, automatic Opt-In/Opt-Out enforcement, load-balanced delivery analytics, and moderator routing (Port {currentUser.assignedPort}).
           </p>
         </div>
@@ -152,58 +155,64 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 tabular-nums">
-        <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 tabular-nums">
+        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
           <div className="flex items-center justify-between text-neutral-500 dark:text-neutral-400 text-xs font-medium">
             <span>{t.messagesSent}</span>
-            <Send className="w-4 h-4 text-sky-500" />
+            <Send className="w-4 h-4 text-sky-500 shrink-0" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-neutral-900 dark:text-white">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-neutral-900 dark:text-white leading-tight">
             {totalSent.toLocaleString()}
           </div>
-          <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+          <div className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400 leading-snug">
             Delivered: <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{totalDelivered.toLocaleString()}</span> ({avgDeliveryRate}%)
           </div>
         </div>
 
-        <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
           <div className="flex items-center justify-between text-neutral-500 dark:text-neutral-400 text-xs font-medium">
             <span>Userbot Fleet Health</span>
-            <Server className="w-4 h-4 text-emerald-500" />
+            <Server className="w-4 h-4 text-emerald-500 shrink-0" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-neutral-900 dark:text-white">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-neutral-900 dark:text-white leading-tight">
             {healthyBots} / {userbotSessions.length}
           </div>
-          <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+          <div className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400 leading-snug">
             <span>{campaignBackups.filter((b) => !b.restoredAt).length} failover backups pending</span>
           </div>
         </div>
 
-        <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
           <div className="flex items-center justify-between text-neutral-500 dark:text-neutral-400 text-xs font-medium">
             <span>{t.activeTelegramUsers}</span>
-            <CheckCircle2 className="w-4 h-4 text-amber-500" />
+            <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-neutral-900 dark:text-white">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-neutral-900 dark:text-white leading-tight">
             {totalVerifiedTg.toLocaleString()}{' '}
             <span className="text-xs font-normal text-neutral-500">({tgPercentage}%)</span>
           </div>
-          <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-            <span>{contacts.length} CRM Leads</span>
+          <div className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400 leading-snug">
+            <button
+              type="button"
+              onClick={onNavigateToContacts}
+              className="hover:text-sky-500 hover:underline transition-colors"
+            >
+              {contacts.length} CRM Leads
+            </button>
             <span aria-hidden="true"> · </span>
             <span className="text-amber-600 dark:text-amber-400">{optedOutCount} Opted-Out</span>
           </div>
         </div>
 
-        <div className="p-4 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+        <div className="p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
           <div className="flex items-center justify-between text-neutral-500 dark:text-neutral-400 text-xs font-medium">
             <span>Engagement &amp; Reply Rate</span>
-            <TrendingUp className="w-4 h-4 text-purple-500" />
+            <TrendingUp className="w-4 h-4 text-purple-500 shrink-0" />
           </div>
-          <div className="mt-2 text-2xl font-bold text-neutral-900 dark:text-white">
+          <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-neutral-900 dark:text-white leading-tight">
             {replyRate}%
           </div>
-          <div className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
+          <div className="mt-1.5 text-xs text-neutral-500 dark:text-neutral-400 leading-snug">
             <span>{totalReplies.toLocaleString()} replies received</span>
             <span aria-hidden="true"> · </span>
             <span className="text-red-500">{totalFailed} failed</span>
@@ -211,14 +220,23 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         </div>
       </div>
 
-      {/* Recharts Visual CRM Analytics Overview */}
-      <DashboardAnalyticsCharts
-        contacts={contacts}
-        campaigns={campaigns}
-        chats={chats}
-        userbotSessions={userbotSessions}
-        lang="en"
-      />
+      {/* Recharts Visual CRM Analytics Overview (lazy-loaded so KPIs paint instantly) */}
+      <Suspense
+        fallback={
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="h-64 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 animate-pulse" />
+            <div className="h-64 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 animate-pulse" />
+          </div>
+        }
+      >
+        <DashboardAnalyticsCharts
+          contacts={contacts}
+          campaigns={campaigns}
+          chats={chats}
+          userbotSessions={userbotSessions}
+          lang="en"
+        />
+      </Suspense>
 
       {/* Analytics Row 1: Delivery & Failure Insights + Userbot Account Health Board */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -288,18 +306,18 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs tabular-nums">
-              <thead className="text-[10px] uppercase text-neutral-400 border-b border-neutral-200 dark:border-neutral-800">
+              <thead className="text-[11px] uppercase tracking-wider text-neutral-400 border-b border-neutral-200 dark:border-neutral-800">
                 <tr>
-                  <th className="py-2 pr-3">Session</th>
-                  <th className="py-2 px-3">Proxy</th>
-                  <th className="py-2 px-3">@SpamBot</th>
-                  <th className="py-2 px-3">Today / Total</th>
-                  <th className="py-2 pl-3 text-right">Status</th>
+                  <th className="py-2.5 pr-3 font-semibold">Session</th>
+                  <th className="py-2.5 px-3 font-semibold">Proxy</th>
+                  <th className="py-2.5 px-3 font-semibold">@SpamBot</th>
+                  <th className="py-2.5 px-3 font-semibold">Today / Total</th>
+                  <th className="py-2.5 pl-3 text-right font-semibold">Status</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/70">
                 {userbotSessions.slice(0, 10).map((ub) => (
-                  <tr key={ub.id}>
+                  <tr key={ub.id} className="align-middle">
                     <td className="py-2.5 pr-3">
                       <div className="font-semibold text-neutral-900 dark:text-white">{ub.label}</div>
                       <div className="text-[11px] font-mono text-neutral-500">{ub.phone}</div>
@@ -309,7 +327,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     </td>
                     <td className="py-2.5 px-3">
                       <span
-                        className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                        className={`inline-flex items-center text-[11px] font-semibold px-2 py-0.5 rounded ${
                           ub.spambotStatus === 'clean'
                             ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                             : ub.spambotStatus === 'unchecked'
@@ -323,14 +341,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                     <td className="py-2.5 px-3 text-neutral-700 dark:text-neutral-300">
                       {ub.messagesSentToday} / {ub.messagesSentTotal}
                       {ub.messagesSentBeforeFlag !== undefined && (
-                        <div className="text-[10px] text-red-500">
+                        <div className="text-[11px] text-red-500">
                           Flagged at {ub.messagesSentBeforeFlag} msgs
                         </div>
                       )}
                     </td>
                     <td className="py-2.5 pl-3 text-right">
                       <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                        className={`inline-flex items-center text-[11px] font-bold uppercase px-2 py-0.5 rounded ${
                           ub.healthStatus === 'active'
                             ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                             : ub.healthStatus === 'flood_wait'
@@ -395,10 +413,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2 mb-2">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-semibold text-neutral-900 dark:text-white">
+                      <span className="text-[13px] font-semibold text-neutral-900 dark:text-white">
                         {campaign.name}
                       </span>
-                      <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+                      <span className="text-[11px] uppercase font-bold px-2 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
                         {campaign.status}
                       </span>
                     </div>
@@ -409,7 +427,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   <div className="w-full h-1.5 rounded-full bg-neutral-200 dark:bg-neutral-800 overflow-hidden mb-2.5">
                     <div className="h-full bg-sky-500 rounded-full" style={{ width: `${percentSent}%` }} />
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-[11px] tabular-nums text-neutral-600 dark:text-neutral-400">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums text-neutral-600 dark:text-neutral-400">
                     <div>Delivered: <strong className="text-emerald-600 dark:text-emerald-400">{campaign.deliveredCount.toLocaleString()}</strong></div>
                     <div>Read: <strong className="text-sky-600 dark:text-sky-400">{campaign.readCount.toLocaleString()}</strong></div>
                     <div>Replies: <strong className="text-purple-600 dark:text-purple-400">{replies.toLocaleString()}</strong></div>
@@ -444,17 +462,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       <div className="font-semibold text-neutral-900 dark:text-white">{m.name}</div>
                       <div className="text-[11px] font-mono text-neutral-400">@{m.username}</div>
                     </div>
-                    <div className="flex items-center gap-3 text-right">
+                    <div className="flex items-center gap-4 text-right">
                       <div>
-                        <div className="text-[10px] text-neutral-400">Assigned</div>
+                        <div className="text-[11px] text-neutral-400">Assigned</div>
                         <div className="font-bold text-neutral-900 dark:text-white">{m.assignedCount}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-neutral-400">Replies</div>
+                        <div className="text-[11px] text-neutral-400">Replies</div>
                         <div className="font-bold text-sky-600 dark:text-sky-400">{m.repliesSent}</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-neutral-400">Avg Resp</div>
+                        <div className="text-[11px] text-neutral-400">Avg Resp</div>
                         <div className="font-bold text-emerald-600 dark:text-emerald-400">{m.avgResponseTimeSec}s</div>
                       </div>
                     </div>
