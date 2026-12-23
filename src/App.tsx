@@ -4410,18 +4410,23 @@ export default function App() {
             (prev[contactId] || []).map((m) => (m.id === newMsg.id ? confirmedMsg : m))
           ),
         }));
-        // Persist the confirmed sending line/number onto the contact so future replies never switch numbers
+        // Persist the confirmed sending line/number onto the contact so future replies stay on the active line and never remain stuck on a deleted ID
         const confirmedSessionId = replyData?.sessionId || replyData?.connectionId;
         const confirmedSessionLabel = replyData?.sessionLabel || replyData?.connectionLabel;
         if (
           confirmedSessionId &&
           (!contact.initialSessionId ||
             !contact.platformConnectionId ||
+            contact.platformConnectionId !== confirmedSessionId ||
             options?.connectionIdOverride)
         ) {
           handleUpdateContact(contactId, {
-            initialSessionId: options?.connectionIdOverride || contact.initialSessionId || confirmedSessionId,
-            platformConnectionId: options?.connectionIdOverride || contact.platformConnectionId || confirmedSessionId,
+            initialSessionId:
+              options?.connectionIdOverride ||
+              (contact.platformConnectionId && contact.platformConnectionId !== confirmedSessionId
+                ? confirmedSessionId
+                : contact.initialSessionId || confirmedSessionId),
+            platformConnectionId: confirmedSessionId,
             platformConnectionLabel: confirmedSessionLabel || contact.platformConnectionLabel,
           });
         }
@@ -4537,11 +4542,18 @@ export default function App() {
       const replyData = await replyRes.json().catch(() => null);
       if (replyRes.ok && replyData?.success) {
         const isSimulated = Boolean(replyData?.simulated || replyData?.deliveredLive === false);
+        const confirmedConnectionId = replyData?.connectionId || replyData?.sessionId;
+        const confirmedConnectionLabel = replyData?.connectionLabel || replyData?.sessionLabel;
         const confirmedMsg: ChatMessage = {
           ...failedMsg,
           ...(replyData?.message || {}),
           id: failedMsg.id,
           status: isSimulated ? ('sent' as const) : ('delivered' as const),
+          platform: (replyData?.platform as MessagingPlatform) || effectivePlatform,
+          connectionId: confirmedConnectionId || failedMsg.connectionId,
+          connectionLabel: confirmedConnectionLabel || failedMsg.connectionLabel,
+          sessionId: replyData?.sessionId || confirmedConnectionId || failedMsg.sessionId,
+          sessionLabel: replyData?.sessionLabel || confirmedConnectionLabel || failedMsg.sessionLabel,
           attachment: replyData?.message?.attachment || failedMsg.attachment,
           mediaUrl: replyData?.message?.mediaUrl || failedMsg.mediaUrl,
           deliveryFailed: false,
@@ -4551,6 +4563,13 @@ export default function App() {
           ...prev,
           [contactId]: (prev[contactId] || []).map((m) => (m.id === failedMsg.id ? confirmedMsg : m)),
         }));
+        if (confirmedConnectionId && contact.platformConnectionId !== confirmedConnectionId) {
+          handleUpdateContact(contactId, {
+            initialSessionId: confirmedConnectionId,
+            platformConnectionId: confirmedConnectionId,
+            platformConnectionLabel: confirmedConnectionLabel || contact.platformConnectionLabel,
+          });
+        }
         if (firebaseUidRef.current) {
           void firestoreSync.saveChatMessageToFirestore(firebaseUidRef.current, confirmedMsg, contact);
         }

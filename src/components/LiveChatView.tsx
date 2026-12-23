@@ -3072,7 +3072,11 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                 }`}
                               >
                                 <TypingDots dotClass="bg-current" />
-                                <span>{isViewer ? 'Replying...' : 'Userbot typing...'}</span>
+                                <span>
+                                  {isViewer
+                                    ? 'Replying...'
+                                    : `${getPlatformMeta(contact.platform || 'telegram').name} typing...`}
+                                </span>
                               </span>
                             ) : previewMsg ? (
                               <span data-no-translate="true">
@@ -4502,7 +4506,12 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                         <span className="text-[11px] font-medium">
                           {isViewer
                             ? 'Sending reply'
-                            : `${initiatingSession?.label || 'Userbot'} typing`}
+                            : `${
+                                (activeContact?.platform || 'telegram') === 'telegram'
+                                  ? initiatingSession?.label || 'Telegram'
+                                  : activeContact?.platformConnectionLabel ||
+                                    getPlatformMeta(activeContact?.platform || 'telegram').name
+                              } typing`}
                         </span>
                         <TypingDots dotClass="bg-emerald-600 dark:bg-sky-300" />
                       </div>

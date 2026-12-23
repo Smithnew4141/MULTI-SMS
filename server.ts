@@ -8472,13 +8472,28 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
   const rawChannel = String(requestedPlatform || crmContact?.platform || '').toLowerCase();
   const effectiveChannel = rawChannel === 'facebook' ? 'messenger' : rawChannel;
   if (isOmnichannelPlatform(effectiveChannel)) {
-    const preferredConnId = String(
+    const findActiveOmni = (id?: string) =>
+      id
+        ? omnichannelStore.connections.find(
+            (c) => c.id === id && c.platform === effectiveChannel && c.status === 'active'
+          )
+        : undefined;
+    const rawPreferredConnId = String(
       requestedConnectionId ||
         crmContact?.platformConnectionId ||
         lastInboundWithLine?.connectionId ||
         lastAnyWithLine?.connectionId ||
         ''
     ).trim();
+    const rawPinnedExists = rawPreferredConnId
+      ? omnichannelStore.connections.find((c) => c.id === rawPreferredConnId && c.platform === effectiveChannel)
+      : undefined;
+    // If the stored connection ID was deleted/recreated (does not exist anymore), prefer the active line from the latest inbound message.
+    const inboundActiveConn = findActiveOmni(lastInboundWithLine?.connectionId);
+    const preferredConnId =
+      rawPreferredConnId && !rawPinnedExists && inboundActiveConn
+        ? inboundActiveConn.id
+        : rawPreferredConnId;
     const pinnedOmniExists = preferredConnId
       ? omnichannelStore.connections.find((c) => c.id === preferredConnId && c.platform === effectiveChannel)
       : undefined;
@@ -8493,7 +8508,7 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
                   (c) => c.id === preferredConnId && c.platform === effectiveChannel && c.status === 'active'
                 )
               : []),
-            ...(isStrictLineLocked && preferredConnId
+            ...((isStrictLineLocked && preferredConnId && pinnedOmniExists)
               ? []
               : omnichannelStore.connections.filter(
                   (c) => c.id !== preferredConnId && c.platform === effectiveChannel && c.status === 'active'
@@ -8503,8 +8518,8 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
       return res.status(400).json({
         success: false,
         error:
-          preferredConnId && isStrictLineLocked
-            ? `This chat is locked to "${pinnedOmniExists?.label || preferredLineLabel}" so replies come from the same number. That line is currently inactive or disconnected — reconnect it in Integrations instead of switching numbers.`
+          preferredConnId && pinnedOmniExists && isStrictLineLocked
+            ? `This chat is locked to "${pinnedOmniExists.label || preferredLineLabel}" so replies come from the same number. That line is currently inactive or disconnected — reconnect it in Integrations instead of switching numbers.`
             : `No active ${effectiveChannel.toUpperCase()} account connected. Connect or activate your ${effectiveChannel.toUpperCase()} account under Integrations.`,
       });
     }

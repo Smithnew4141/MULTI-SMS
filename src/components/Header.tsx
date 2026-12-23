@@ -115,42 +115,40 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-2.5 transition-colors">
-      <div className="flex items-center justify-between gap-3">
-        {/* Left: Brand & Gateway Badge */}
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-sky-500 text-white font-bold shadow-sm shadow-sky-500/20 shrink-0">
-              <Send className="w-5 h-5 -rotate-12 translate-x-0.5" />
-            </div>
-            <div className="whitespace-nowrap">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-base tracking-tight text-neutral-900 dark:text-white whitespace-nowrap">
-                  TELEPLUSE
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
-                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                <span>Multi CRM Enterprise</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Quick switcher: Website vs Admin Portal */}
+      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
+        {/* Left: Quick switcher (Website vs Admin Portal) */}
+        <div className="flex items-center justify-start min-w-0">
           <button
             onClick={onToggleViewMode}
-            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border transition-all ${
+            className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border transition-all whitespace-nowrap ${
               viewMode === 'website'
                 ? 'border-sky-500 text-sky-600 dark:text-sky-400 bg-sky-50/50 dark:bg-sky-950/30'
                 : 'border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900'
             }`}
           >
-            <Globe2 className="w-3.5 h-3.5" />
+            <Globe2 className="w-3.5 h-3.5 shrink-0" />
             <span>{viewMode === 'website' ? t.adminPortal : t.websiteView}</span>
           </button>
         </div>
 
+        {/* Center: Enlarged Brand Logo with Space Grotesk Wordmark */}
+        <div className="flex items-center justify-center gap-3 shrink-0">
+          <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white font-bold shadow-md shadow-sky-500/25 shrink-0">
+            <Send className="w-6 h-6 -rotate-12 translate-x-0.5" />
+          </div>
+          <div className="whitespace-nowrap">
+            <div className="font-['Space_Grotesk',sans-serif] font-bold text-xl sm:text-2xl tracking-[0.12em] leading-none text-neutral-900 dark:text-white whitespace-nowrap">
+              TELEPLUSE
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 font-['Plus_Jakarta_Sans',sans-serif] text-[11px] sm:text-xs font-medium tracking-[0.06em] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+              <span>Multi CRM Enterprise</span>
+            </div>
+          </div>
+        </div>
+
         {/* Right side controls: Member-only fallback (Sidebar is hidden for members) — other roles have all of these in the left Sidebar footer */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center justify-end gap-2 sm:gap-3 min-w-0">
           {currentUser.role === 'member' && (
             <>
               {onClearCache && (
