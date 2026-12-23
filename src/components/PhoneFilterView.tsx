@@ -2729,8 +2729,19 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                   <span>{mapsError}</span>
                 </div>
                 {mapsNeedsApiKey && (
-                  <p className="text-[11px] opacity-90">
-                    Enter your Google Maps Platform API key in the setup panel below or link Gmail / Alternative Credentials to run extraction immediately.
+                  <p className="text-[11px] opacity-90 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span>
+                      Enter your Google Maps Platform API key in the setup panel below or link Gmail / Alternative Credentials to run extraction immediately.
+                    </span>
+                    <a
+                      href="https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 underline font-semibold text-amber-900 dark:text-amber-100 hover:opacity-80"
+                    >
+                      <span>Get Google Maps API Key</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
                   </p>
                 )}
               </div>
@@ -2801,6 +2812,17 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                       : 'Connect API Key / Email'}
                   </span>
                 </button>
+                <a
+                  href="https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 transition-colors"
+                  title="Open Google Cloud Console to create or manage your Google Maps API key"
+                >
+                  <KeyRound className="w-3 h-3 text-sky-500" />
+                  <span>API Key Link</span>
+                  <ExternalLink className="w-3 h-3 opacity-70" />
+                </a>
                 <button
                   type="button"
                   onClick={() => setShowMapsConfigPanel((prev) => !prev)}
@@ -2901,7 +2923,16 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                 {mapsConfigTab === 'email_connect' ? (
                   <div className="space-y-2.5">
                     <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
-                      Enter your Email and Password to verify your account and <strong>automatically connect the Google Maps API key</strong> to your Connected List below (website logins also auto-connect automatically).
+                      Enter your Email and Password to verify your account and <strong>automatically connect the Google Maps API key</strong> to your Connected List below (website logins also auto-connect automatically).{' '}
+                      <a
+                        href="https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 text-sky-600 dark:text-sky-400 hover:underline font-semibold"
+                      >
+                        <span>Get Google Maps API Key</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
                     </p>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                       <div className="relative">
@@ -2955,6 +2986,46 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                     <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
                       Save a custom Google Maps Platform API key (with Places API New enabled) securely on the server, or use the provisioned Cloud Project key.
                     </p>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <a
+                        href="https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-200 dark:border-sky-800/80 bg-white dark:bg-neutral-900 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-semibold transition-colors"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Get / Manage API Key</span>
+                        <ExternalLink className="w-3 h-3 opacity-75" />
+                      </a>
+                      <a
+                        href="https://console.cloud.google.com/apis/library/places.googleapis.com?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-medium transition-colors"
+                      >
+                        <span>Enable Places API (New)</span>
+                        <ExternalLink className="w-3 h-3 opacity-70" />
+                      </a>
+                      <a
+                        href="https://docs.cloud.google.com/api-keys/docs/add-restrictions-api-keys?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 font-medium transition-colors"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>Restrict API Key</span>
+                        <ExternalLink className="w-3 h-3 opacity-70" />
+                      </a>
+                      <a
+                        href="https://cloud.google.com/maps-platform/terms?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 underline ml-auto"
+                      >
+                        <span>Maps Platform Terms</span>
+                        <ExternalLink className="w-3 h-3 opacity-70" />
+                      </a>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="relative flex-1 min-w-[240px]">
                         <input
@@ -3099,6 +3170,15 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                     ? 'Cloud Project Google Maps API key is bundled. Click Refresh List or connect an email account above.'
                     : 'No Google Maps API accounts connected yet. Enter your Email & Password or API Key above to auto-connect.'}
                 </span>
+                <a
+                  href="https://console.cloud.google.com/google/maps-apis/credentials?utm_campaign=gmp_mcp_codeassist_v1_aistudio"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline font-semibold shrink-0"
+                >
+                  <span>Google Cloud API Key Console</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
             ) : (
               <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50/40 dark:bg-neutral-950/60">
