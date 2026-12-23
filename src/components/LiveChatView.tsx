@@ -61,6 +61,9 @@ import {
   MapPin,
   Eraser,
   Loader2,
+  UserPlus,
+  Users,
+  Shuffle,
 } from 'lucide-react';
 import {
   AutoCachePreferences,
@@ -2013,91 +2016,42 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         onChange={(e) => handleFileChosen(e, 'document')}
       />
 
-      {/* Top Mode Bar: Live Inbox | Chat History (Permission-scoped) | Fullscreen Chat */}
-      <div className="shrink-0 px-4 py-2 border-b border-neutral-200 dark:border-[#0E1621] bg-white dark:bg-[#17212B] flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-[#0E1621]">
-          <button
-            type="button"
-            onClick={() => setViewMode('inbox')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-              viewMode === 'inbox'
-                ? 'bg-[#3390EC] text-white shadow-sm'
-                : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D]'
-            }`}
-          >
-            <Inbox className="w-3.5 h-3.5" />
-            <span>Live Inbox ({roleScopedContacts.length})</span>
-            {totalUnreadThreadsCount > 0 && (
-              <span
-                className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
-                  viewMode === 'inbox' ? 'bg-white/25 text-white' : 'bg-[#3390EC] text-white'
-                }`}
-              >
-                {totalUnreadThreadsCount}
-              </span>
-            )}
-          </button>
-          {canUseHistory && (
-            <button
-              type="button"
-              onClick={() => setViewMode('chat_history')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                viewMode === 'chat_history'
-                  ? 'bg-[#3390EC] text-white shadow-sm'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D]'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>Chat History</span>
-            </button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
-          {canFullscreenChat &&
-            (onToggleFullScreen && !isFullScreenLocked ? (
+      {viewMode === 'chat_history' ? (
+        <div className="flex-1 min-h-0 flex flex-col bg-neutral-50 dark:bg-[#0E1621] overflow-hidden">
+          {/* Top Bar for Chat History Mode */}
+          <div className="shrink-0 h-11 px-3 border-b border-neutral-200 dark:border-[#0E1621] bg-white dark:bg-[#17212B] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-neutral-100 dark:bg-[#0E1621] shrink-0">
               <button
                 type="button"
-                onClick={onToggleFullScreen}
-                aria-pressed={isFullScreen}
-                title={isFullScreen ? 'Exit Fullscreen Chat (Esc)' : 'Open Fullscreen Chat'}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold border transition-colors ${
-                  isFullScreen
-                    ? 'bg-[#3390EC] text-white border-[#3390EC] hover:bg-[#2481dc]'
-                    : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#2B394A]'
-                }`}
+                onClick={() => setViewMode('inbox')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D] transition-colors whitespace-nowrap"
               >
-                {isFullScreen ? (
-                  <Minimize2 className="w-3.5 h-3.5" />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5 text-[#3390EC]" />
+                <Inbox className="w-3.5 h-3.5" />
+                <span>Live Inbox ({roleScopedContacts.length})</span>
+                {totalUnreadThreadsCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums bg-[#3390EC] text-white">
+                    {totalUnreadThreadsCount}
+                  </span>
                 )}
-                <span>{isFullScreen ? 'Exit Fullscreen Chat' : 'Fullscreen Chat'}</span>
               </button>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-semibold border border-[#3390EC] bg-[#3390EC] text-white shadow-xs">
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span>Fullscreen Live Chat</span>
-              </span>
-            ))}
-          {isViewer && onLogout && (
-            <button
-              type="button"
-              onClick={onLogout}
-              title="Sign Out"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Logout</span>
-            </button>
-          )}
-          {viewMode === 'chat_history' ? (
-            <>
+              {canUseHistory && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('chat_history')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#3390EC] text-white shadow-sm transition-colors whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Chat History</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[11px] shrink-0">
               <button
                 type="button"
                 onClick={() => void fetchChatHistory()}
                 disabled={loadingHistory}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#242F3D] font-semibold"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#242F3D] font-semibold whitespace-nowrap"
               >
                 <RefreshCw className={`w-3 h-3 ${loadingHistory ? 'animate-spin' : ''}`} />
                 <span>Refresh</span>
@@ -2123,7 +2077,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     `telepulse_chat_history_${new Date().toISOString().slice(0, 10)}`
                   )
                 }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-semibold whitespace-nowrap"
               >
                 <Download className="w-3 h-3" />
                 <span>Export CSV ({historyRecords.length})</span>
@@ -2133,7 +2087,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   type="button"
                   disabled={deletingHistory}
                   onClick={() => void handleDeleteSelectedHistory()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold whitespace-nowrap"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>Delete Selected ({selectedHistoryIds.length})</span>
@@ -2141,7 +2095,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
               )}
               {canDeleteHistory && onClearAllChatHistory && historyRecords.length > 0 && (
                 confirmClearAllHistory ? (
-                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40">
+                  <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-rose-500/15 border border-rose-500/40 whitespace-nowrap">
                     <span className="text-[11px] font-semibold text-rose-500">Confirm?</span>
                     <button
                       type="button"
@@ -2164,229 +2118,54 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     type="button"
                     disabled={deletingHistory}
                     onClick={() => setConfirmClearAllHistory(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-semibold whitespace-nowrap"
                   >
                     <Trash2 className="w-3 h-3" />
                     <span>Delete All History</span>
                   </button>
                 )
               )}
-            </>
-          ) : isAdmin ? (
-            <span>
-              Telepluse Live Chat · Messenger, TikTok, Snapchat, Viber, WhatsApp, TextNow, Google Voice, Instagram, SMS &amp; Telegram
-            </span>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Contact Assignment & Routing Bar (Super Admin/Admin ONLY) OR Live Chat Workspace Banner (Moderator/Editor) */}
-      {viewMode === 'inbox' && !isViewer && (isModerator ? (
-        <div
-          style={{
-            paddingTop: `${routingBarExtraPad}px`,
-            paddingBottom: `${routingBarExtraPad}px`,
-            zoom: routingBarScale / 100,
-          }}
-          className="shrink-0 relative px-4 border-b border-purple-200 dark:border-purple-900/60 bg-purple-50/70 dark:bg-purple-950/30 flex flex-wrap items-center justify-between gap-2 text-xs"
-        >
-          <div className="flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
-            <span className="font-semibold text-neutral-900 dark:text-white">
-              Assigned to {currentUser.name} · Instant Reply Enabled
-            </span>
-            <span className="text-neutral-500 dark:text-neutral-400 tabular-nums">
-              ({activeWorkspaceContacts.length} active · {totalUnreadThreadsCount} unread)
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {activeContact && (
-              <button
-                type="button"
-                onClick={() => textareaRef.current?.focus()}
-                className="px-2.5 py-1 rounded-md bg-purple-600 hover:bg-purple-500 text-white text-[11px] font-semibold transition-colors"
-              >
-                Jump to Reply Composer
-              </button>
-            )}
-          </div>
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            onPointerDown={startRoutingBarResize}
-            onDoubleClick={() => {
-              setRoutingBarScale(100);
-              setRoutingBarExtraPad(8);
-            }}
-            title="Drag vertically to scale/resize this panel · Double-click to reset"
-            className={`absolute inset-x-0 -bottom-1 h-2 cursor-row-resize flex items-center justify-center group z-20 ${
-              isDraggingSplit === 'routing' ? 'bg-sky-500/20' : 'hover:bg-sky-500/15'
-            }`}
-          >
-            <span className="w-10 h-1 rounded-full bg-neutral-300 dark:bg-neutral-700 group-hover:bg-sky-500 transition-colors" />
-          </div>
-        </div>
-      ) : (
-        canAssignContacts && onRouteContactsToModerator && (
-          <div
-            style={{
-              paddingTop: `${routingBarExtraPad}px`,
-              paddingBottom: `${routingBarExtraPad}px`,
-              zoom: routingBarScale / 100,
-            }}
-            className="shrink-0 relative px-4 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#17212B] flex flex-wrap items-center justify-between gap-2 text-xs"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-neutral-800 dark:text-neutral-100 flex items-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-purple-500" />
-                Assign Contacts:
-              </span>
-              <select
-                value={activeRoutingTargetId}
-                onChange={(e) => {
-                  setRoutingTargetModId(e.target.value);
-                  onUpdateModeratorRouting?.({ defaultModeratorId: e.target.value });
-                }}
-                className="px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#242F3D] text-neutral-900 dark:text-neutral-100 font-medium"
-              >
-                {assignableUsers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name} ({u.role})
-                  </option>
-                ))}
-              </select>
-
-              {moderatorRouting && onUpdateModeratorRouting && (
-                <>
-                  <select
-                    value={moderatorRouting.mode}
-                    onChange={(e) => onUpdateModeratorRouting({ mode: e.target.value as ModeratorRoutingMode })}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200"
-                  >
-                    <option value="specific_moderator">Auto-Assign: Specific User</option>
-                    <option value="round_robin">Auto-Assign: Round-Robin</option>
-                    <option value="manual">Manual Assignment</option>
-                  </select>
+              {isViewer && onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Sign Out"
+                  aria-label="Sign Out"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {canFullscreenChat &&
+                (onToggleFullScreen && !isFullScreenLocked ? (
                   <button
                     type="button"
-                    onClick={() => onUpdateModeratorRouting({ enabled: !moderatorRouting.enabled })}
-                    className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
-                      moderatorRouting.enabled
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
-                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500 border-neutral-300 dark:border-neutral-700'
+                    onClick={onToggleFullScreen}
+                    aria-pressed={isFullScreen}
+                    aria-label={isFullScreen ? 'Exit Full Screen Mode' : 'Enter Full Screen Mode'}
+                    title={isFullScreen ? 'Exit Full Screen Mode (Esc)' : 'Enter Full Screen Mode (hide Sidebar & Header)'}
+                    className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors ${
+                      isFullScreen
+                        ? 'bg-[#3390EC] text-white border-[#3390EC] hover:bg-[#2481dc]'
+                        : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#2B394A]'
                     }`}
                   >
-                    {moderatorRouting.enabled ? 'Auto-Route ON' : 'Auto-Route OFF'}
+                    {isFullScreen ? (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5 text-[#3390EC]" />
+                    )}
                   </button>
-                </>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {routingBannerToast && (
-                <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 mr-1">
-                  {routingBannerToast}
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={!activeRoutingTargetId || unassignedTotalCount === 0}
-                onClick={() => {
-                  const targetUser = assignableUsers.find((u) => u.id === activeRoutingTargetId);
-                  onRouteContactsToModerator(activeRoutingTargetId, 'unassigned');
-                  setRoutingBannerToast(
-                    `Assigned ${unassignedTotalCount} unassigned to ${targetUser?.name || 'User'} (${targetUser?.role || ''})`
-                  );
-                  setTimeout(() => setRoutingBannerToast(null), 3500);
-                }}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100 disabled:opacity-40 transition-colors"
-              >
-                Assign Unassigned ({unassignedTotalCount})
-              </button>
-
-              <button
-                type="button"
-                disabled={!activeRoutingTargetId || contacts.length === 0}
-                onClick={() => {
-                  const targetUser = assignableUsers.find((u) => u.id === activeRoutingTargetId);
-                  onRouteContactsToModerator(activeRoutingTargetId, 'all');
-                  setRoutingBannerToast(
-                    `Assigned all ${contacts.length} chats to ${targetUser?.name || 'User'} (${targetUser?.role || ''})`
-                  );
-                  setTimeout(() => setRoutingBannerToast(null), 3500);
-                }}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-purple-600 hover:bg-purple-500 text-white disabled:opacity-40 transition-colors"
-              >
-                Assign All ({contacts.length})
-              </button>
-
-              {onDistributeRoundRobin && (
-                <button
-                  type="button"
-                  disabled={assignableUsers.length === 0 || contacts.length === 0}
-                  onClick={() => {
-                    const rolesToSplit: UserRole[] =
-                      moderatorRouting?.targetRoles && moderatorRouting.targetRoles.length > 0
-                        ? moderatorRouting.targetRoles
-                        : ['member', 'moderator', 'editor', 'admin', 'super_admin'];
-                    onDistributeRoundRobin('all', rolesToSplit);
-                    setRoutingBannerToast(`Distributed evenly across ${rolesToSplit.join(', ')}`);
-                    setTimeout(() => setRoutingBannerToast(null), 3500);
-                  }}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#242F3D] disabled:opacity-40 transition-colors"
-                >
-                  Distribute All Roles
-                </button>
-              )}
-
-              {/* Compact Routing Bar Scale Controls */}
-              <div className="hidden sm:flex items-center gap-0.5 ml-1 pl-1.5 border-l border-neutral-200 dark:border-neutral-700">
-                <button
-                  type="button"
-                  onClick={() => setRoutingBarScale((s) => Math.max(85, s - 5))}
-                  title="Decrease panel scale"
-                  className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-neutral-500 hover:bg-neutral-100 dark:hover:bg-[#242F3D] dark:text-neutral-300"
-                >
-                  -
-                </button>
-                <span className="text-[10px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400 px-1">
-                  {routingBarScale}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRoutingBarScale((s) => Math.min(120, s + 5))}
-                  title="Increase panel scale"
-                  className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-neutral-500 hover:bg-neutral-100 dark:hover:bg-[#242F3D] dark:text-neutral-300"
-                >
-                  +
-                </button>
-              </div>
-            </div>
-
-            {/* Drag Handle on Bottom Edge of Moderator Routing Area */}
-            <div
-              role="separator"
-              aria-orientation="horizontal"
-              onPointerDown={startRoutingBarResize}
-              onDoubleClick={() => {
-                setRoutingBarScale(100);
-                setRoutingBarExtraPad(8);
-              }}
-              title="Drag vertically to resize/scale routing panel · Double-click to reset"
-              className={`absolute inset-x-0 -bottom-1 h-2.5 cursor-row-resize flex items-center justify-center group z-20 ${
-                isDraggingSplit === 'routing' ? 'bg-sky-500/20' : 'hover:bg-sky-500/15'
-              }`}
-            >
-              <span className="inline-flex items-center justify-center px-2 rounded-full bg-white dark:bg-[#17212B] border border-neutral-200 dark:border-neutral-700 shadow-xs opacity-60 group-hover:opacity-100 group-hover:border-sky-500 transition-all">
-                <GripHorizontal className="w-3 h-2.5 text-neutral-400 group-hover:text-sky-500" />
-              </span>
+                ) : (
+                  <span
+                    title="Full Screen"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-[#3390EC] bg-[#3390EC] text-white shadow-xs"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </span>
+                ))}
             </div>
           </div>
-        )
-      ))}
-
-      {viewMode === 'chat_history' ? (
-        <div className="flex-1 min-h-0 flex flex-col bg-neutral-50 dark:bg-[#0E1621] overflow-hidden">
           {/* Chat History Filters */}
           <div className="shrink-0 p-3 sm:p-4 border-b border-neutral-200 dark:border-[#1F2C3D] bg-white dark:bg-[#17212B] flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[200px]">
@@ -2620,148 +2399,44 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
           style={{ ['--inbox-width' as string]: `${inboxPaneWidth}px` }}
           className="w-full lg:w-[var(--inbox-width)] lg:flex-shrink-0 border-b lg:border-b-0 lg:border-r border-neutral-200 dark:border-[#0E1621] flex flex-col min-h-[340px] lg:min-h-0 lg:h-full bg-white dark:bg-[#17212B]"
         >
-          {/* Telegram Top Search & Filter */}
-          <div className="p-3 border-b border-neutral-100 dark:border-[#0E1621] space-y-2.5 shrink-0">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-100 block truncate">
-                  {showArchived
-                    ? `Archived Chats (${archivedContacts.length})`
-                    : isAdmin || isViewer
-                    ? `Customer Live Chat (${activeWorkspaceContacts.length})`
-                    : `Live Inbox (${activeWorkspaceContacts.length})`}
-                </span>
-                <span className="text-[10px] text-neutral-500 dark:text-neutral-400 tabular-nums block truncate">
-                  {isViewer
-                    ? 'Customer Support Chat'
-                    : channelsStatus
-                    ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalVerifiedAccounts ?? channelsStatus.totalConnectedAccounts} Live${
-                        (channelsStatus.totalUnverifiedAccounts || 0) > 0 ? ` · ${channelsStatus.totalUnverifiedAccounts} Unv` : ''
-                      }${(channelsStatus.totalErrorAccounts || 0) > 0 ? ` · ${channelsStatus.totalErrorAccounts} Err` : ''}`
-                    : `${userbotSessions.filter((u) => (u.isConnected || u.isLiveTelegramClient) && u.healthStatus === 'active').length} Userbots Live · Telepluse`}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {onSyncLiveMessages && (
-                  <button
-                    type="button"
-                    onClick={() => void handleManualLiveSync()}
-                    disabled={syncingLive}
-                    title="Pull latest inbound and outbound messages from connected platforms"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold bg-neutral-100 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-[#2B394A] transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${syncingLive ? 'animate-spin text-[#3390EC]' : ''}`} />
-                    <span className="hidden sm:inline">{syncingLive ? 'Syncing' : 'Sync'}</span>
-                  </button>
-                )}
-
-                {!isViewer && onStartPhoneChat && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewPhoneError(null);
-                      setIsNewPhoneChatOpen(true);
-                    }}
-                    title="Start real-time live chat with any local or international phone number"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[#3390EC] text-white hover:bg-[#2481dc] shadow-sm transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <PhoneCall className="w-3 h-3" />
-                    <span>New Chat</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setShowArchived((v) => !v)}
-                  aria-pressed={showArchived}
-                  title={showArchived ? 'Return to active chats' : 'View archived conversations'}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    showArchived
-                      ? 'bg-[#3390EC] text-white shadow-sm'
-                      : 'bg-neutral-100 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-[#2B394A]'
-                  }`}
-                >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>Archived</span>
+          {/* Minimal Contact Bar Header: Live Inbox / Chat History + Search + Filter Tabs ONLY */}
+          <div className="px-2.5 pt-2 pb-2 border-b border-neutral-100 dark:border-[#0E1621] space-y-2 shrink-0">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-neutral-100 dark:bg-[#0E1621]">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('inbox');
+                  if (showArchived) setShowArchived(false);
+                }}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  viewMode === 'inbox'
+                    ? 'bg-[#3390EC] text-white shadow-sm'
+                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D]'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5 shrink-0" />
+                <span>Live Inbox ({roleScopedContacts.length})</span>
+                {totalUnreadThreadsCount > 0 && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                      showArchived
-                        ? 'bg-white/25 text-white'
-                        : 'bg-neutral-200/80 dark:bg-[#0E1621] text-neutral-600 dark:text-neutral-300'
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                      viewMode === 'inbox' ? 'bg-white/25 text-white' : 'bg-[#3390EC] text-white'
                     }`}
                   >
-                    {archivedContacts.length}
+                    {totalUnreadThreadsCount}
                   </span>
+                )}
+              </button>
+              {canUseHistory && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('chat_history')}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-[#242F3D] transition-colors whitespace-nowrap"
+                >
+                  <History className="w-3.5 h-3.5 shrink-0" />
+                  <span>Chat History</span>
                 </button>
-              </div>
+              )}
             </div>
-
-            {channelsStatus && (
-              <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-                {(
-                  [
-                    'telegram',
-                    'whatsapp',
-                    'viber',
-                    'instagram',
-                    'messenger',
-                    'tiktok',
-                    'snapchat',
-                    'textnow',
-                    'google_voice',
-                    'sms',
-                  ] as MessagingPlatform[]
-                ).map((plat) => {
-                  const info = channelsStatus.channels[plat];
-                  const st = info?.statusState || (info && info.connectedCount > 0 ? 'connected' : 'inactive');
-                  const isVerifiedLive = st === 'connected' && Boolean(info && (info.verifiedCount ?? info.connectedCount) > 0);
-                  const isWarnState = st === 'unverified' || st === 'sandbox' || st === 'rate_limited';
-                  const isErrState = st === 'disconnected' || st === 'error' || Boolean(info && info.connectedCount === 0 && (info.errorCount || 0) > 0);
-                  const isFiltered = platformFilter === plat;
-                  const meta = getPlatformMeta(plat);
-                  const pillTitle = isVerifiedLive
-                    ? `${meta.name}: ${info.verifiedCount ?? info.connectedCount} verified live (${info.activeLabels.join(', ')})`
-                    : isWarnState
-                    ? `${meta.name}: ${st.replace('_', ' ')} — ${info?.activeLabels?.join(', ') || info?.hasError || 'not live-verified'}`
-                    : isErrState
-                    ? `${meta.name}: disconnected/error (${info?.hasError || 'check Integrations'})`
-                    : `${meta.name}: Not connected yet (click to filter)`;
-                  return (
-                    <button
-                      key={plat}
-                      type="button"
-                      onClick={() => setPlatformFilter((prev) => (prev === plat ? 'all' : plat))}
-                      title={pillTitle}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border shrink-0 transition-colors ${
-                        isFiltered
-                          ? 'border-[#3390EC] bg-[#3390EC]/15 text-[#1b6ec2] dark:text-sky-300'
-                          : isVerifiedLive
-                          ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                          : isWarnState
-                          ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
-                          : isErrState
-                          ? 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300'
-                          : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-neutral-400 dark:text-neutral-500'
-                      }`}
-                    >
-                      <PlatformLogo platform={plat} size={11} />
-                      <span>{meta.shortName}</span>
-                      {isVerifiedLive && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
-                      )}
-                      {!isVerifiedLive && isWarnState && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block" />
-                      )}
-                      {!isVerifiedLive && !isWarnState && isErrState && (
-                        <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
 
             <div className="relative">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
@@ -2791,176 +2466,42 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
               )}
             </div>
 
-            {/* Efficiency Controls: Sort Order, Auto-Sync, Cache Clear & Batch Archive */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <button
-                type="button"
-                onClick={() => setUnreadFirst((v) => !v)}
-                aria-pressed={unreadFirst}
-                title={
-                  unreadFirst
-                    ? 'Showing unread first — click for strictly newest-to-oldest order'
-                    : 'Showing newest chats at the top — click to pin unread first'
-                }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
-                  unreadFirst
-                    ? 'bg-[#3390EC]/12 border-[#3390EC]/35 text-[#1b6ec2] dark:text-sky-300'
-                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                }`}
-              >
-                <ArrowUpDown className="w-3 h-3" />
-                <span>{unreadFirst ? 'Unread First' : 'Newest First'}</span>
-                {totalUnreadThreadsCount > 0 && !showArchived && (
-                  <span className="px-1.5 rounded-full text-[10px] tabular-nums bg-[#3390EC] text-white">
-                    {totalUnreadThreadsCount}
-                  </span>
-                )}
-              </button>
-
-              <div className="flex items-center gap-1">
-                {onUpdateAutoChatSync && autoChatSync && (
-                  <div className="inline-flex items-center rounded-lg border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] overflow-hidden">
-                    <button
-                      type="button"
-                      onClick={() => onUpdateAutoChatSync({ enabled: !autoChatSync.enabled })}
-                      title={autoChatSync.enabled ? 'Auto-sync ON — click to pause' : 'Auto-sync paused — click to enable'}
-                      className={`px-2 py-1 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors ${
-                        autoChatSync.enabled
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-neutral-500 dark:text-neutral-400'
-                      }`}
-                    >
-                      <RefreshCw className={`w-2.5 h-2.5 ${autoChatSync.enabled && syncingLive ? 'animate-spin' : ''}`} />
-                      <span>{autoChatSync.enabled ? 'Auto' : 'Paused'}</span>
-                    </button>
-                    {autoChatSync.enabled && (
-                      <select
-                        aria-label="Auto sync interval"
-                        value={String(autoChatSync.intervalSeconds)}
-                        onChange={(e) =>
-                          onUpdateAutoChatSync({ intervalSeconds: Number(e.target.value) || 30 })
-                        }
-                        className="bg-transparent border-l border-neutral-200 dark:border-[#242F3D] px-1 py-1 text-[10px] font-mono text-neutral-600 dark:text-neutral-300 focus:outline-none"
-                      >
-                        <option value="15" className="bg-white dark:bg-[#17212B]">15s</option>
-                        <option value="30" className="bg-white dark:bg-[#17212B]">30s</option>
-                        <option value="60" className="bg-white dark:bg-[#17212B]">1m</option>
-                        <option value="120" className="bg-white dark:bg-[#17212B]">2m</option>
-                      </select>
-                    )}
-                  </div>
-                )}
-
-                {onClearCache && (
-                  <button
-                    type="button"
-                    disabled={clearingCacheLocal}
-                    onClick={async () => {
-                      setClearingCacheLocal(true);
-                      try {
-                        await onClearCache();
-                        setSyncLiveNotice('Cache cleared & duplicate messages cleaned.');
-                      } finally {
-                        setClearingCacheLocal(false);
-                      }
-                    }}
-                    title={
-                      autoCache?.lastClearedAt
-                        ? `Clear cache & deduplicate chats (Last: ${new Date(autoCache.lastClearedAt).toLocaleTimeString()})`
-                        : 'Clear temporary cache & deduplicate chats'
-                    }
-                    className="p-1.5 rounded-lg border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-neutral-500 hover:text-amber-600 dark:hover:text-amber-300 transition-colors disabled:opacity-50"
-                  >
-                    <Eraser className={`w-3 h-3 ${clearingCacheLocal ? 'animate-spin' : ''}`} />
-                  </button>
-                )}
-              </div>
-
-              {!isViewer && !showArchived && inactiveActiveIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleBatchArchiveInactive}
-                  title="Archive all inactive chat threads to keep workspace clean"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-neutral-600 dark:text-neutral-300 hover:border-amber-400/60 hover:text-amber-600 dark:hover:text-amber-300 transition-colors whitespace-nowrap"
-                >
-                  <Archive className="w-3 h-3" />
-                  <span>Archive Inactive ({inactiveActiveIds.length})</span>
-                </button>
-              )}
-
-              {showArchived && (
-                <button
-                  type="button"
-                  onClick={() => setShowArchived(false)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-[#3390EC] hover:bg-sky-50 dark:hover:bg-sky-950/30 transition-colors whitespace-nowrap"
-                >
-                  <ArchiveRestore className="w-3 h-3" />
-                  <span>Back to Inbox</span>
-                </button>
-              )}
-            </div>
-
             {!showArchived && (
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-neutral-100 dark:bg-[#0E1621] text-[10px] font-semibold overflow-x-auto">
-                  {(isModerator || isViewer
-                    ? [
-                        { id: 'all', label: 'All' },
-                        { id: 'active_chats', label: `Chats (${activeChatsCount})` },
-                        {
-                          id: 'unread',
-                          label: `Unread (${totalUnreadThreadsCount})`,
-                        },
-                      ]
-                    : [
-                        { id: 'all', label: 'All' },
-                        { id: 'active_chats', label: `Chats (${activeChatsCount})` },
-                        {
-                          id: 'unread',
-                          label: `Unread${totalUnreadThreadsCount > 0 ? ` (${totalUnreadThreadsCount})` : ''}`,
-                        },
-                        { id: 'unassigned', label: 'Unassigned' },
-                        { id: 'assigned', label: 'Assigned' },
-                        { id: 'opted_out', label: 'Opt-Out' },
-                      ]
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setInboxFilter(tab.id as typeof inboxFilter)}
-                      className={`flex-1 py-1 px-1.5 rounded-md transition-colors whitespace-nowrap ${
-                        inboxFilter === tab.id
-                          ? 'bg-white dark:bg-[#242F3D] text-neutral-900 dark:text-white shadow-sm'
-                          : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Platform Filter Dropdown */}
-                <div className="flex items-center gap-1.5">
-                  <select
-                    aria-label="Filter conversations by platform"
-                    value={platformFilter}
-                    onChange={(e) => setPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
-                    className="w-full px-2.5 py-1 rounded-lg border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-[11px] font-medium text-neutral-700 dark:text-neutral-200"
+              <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-neutral-100 dark:bg-[#0E1621] text-[10px] font-semibold overflow-x-auto no-scrollbar">
+                {(isModerator || isViewer
+                  ? [
+                      { id: 'all', label: 'All' },
+                      { id: 'active_chats', label: `Chat (${activeChatsCount})` },
+                      {
+                        id: 'unread',
+                        label: `Unread (${totalUnreadThreadsCount})`,
+                      },
+                    ]
+                  : [
+                      { id: 'all', label: 'All' },
+                      { id: 'active_chats', label: `Chat (${activeChatsCount})` },
+                      {
+                        id: 'unread',
+                        label: `Unread${totalUnreadThreadsCount > 0 ? ` (${totalUnreadThreadsCount})` : ''}`,
+                      },
+                      { id: 'unassigned', label: 'Unassigned' },
+                      { id: 'assigned', label: 'Assigned' },
+                      { id: 'opted_out', label: 'Opt-Out' },
+                    ]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setInboxFilter(tab.id as typeof inboxFilter)}
+                    className={`flex-1 py-1 px-1.5 rounded-md transition-colors whitespace-nowrap ${
+                      inboxFilter === tab.id
+                        ? 'bg-white dark:bg-[#242F3D] text-neutral-900 dark:text-white shadow-sm'
+                        : 'text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200'
+                    }`}
                   >
-                    <option value="all">All Platforms ({scopedViewContacts.length})</option>
-                    {OMNICHANNEL_PLATFORMS.map((p) => {
-                      const cnt = scopedViewContacts.filter((c) => (c.platform || 'telegram') === p.id).length;
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({cnt})
-                        </option>
-                      );
-                    })}
-                    <option value="telegram">
-                      Telegram ({scopedViewContacts.filter((c) => (c.platform || 'telegram') === 'telegram').length})
-                    </option>
-                  </select>
-                </div>
+                    {tab.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -3242,8 +2783,468 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
           <GripVertical className="w-3 h-4 text-neutral-400 group-hover:text-sky-500 transition-colors" />
         </div>
 
-        {/* RIGHT COLUMN: Telegram Chat Canvas + Optional Contact Info Drawer */}
-        <div className="flex-1 flex min-h-[460px] lg:min-h-0 lg:h-full min-w-0 overflow-hidden">
+        {/* RIGHT COLUMN: Single Unified Top Bar + Telegram Chat Canvas + Optional Contact Info Drawer */}
+        <div className="flex-1 flex flex-col min-h-[460px] lg:min-h-0 lg:h-full min-w-0 overflow-hidden">
+          {/* Single Compact Top Bar holding all platform, routing, sync, archive, and utility controls */}
+          <div className="shrink-0 h-11 px-2.5 border-b border-neutral-200 dark:border-[#0E1621] bg-white dark:bg-[#17212B] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Platform Filter Dropdown + Icon-Only Platform Filter Buttons */}
+              {!showArchived && (
+                <>
+                  <select
+                    aria-label="Filter conversations by platform"
+                    title="Filter conversations by platform"
+                    value={platformFilter}
+                    onChange={(e) => setPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
+                    className="h-7 px-2 rounded-lg border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-[11px] font-medium text-neutral-700 dark:text-neutral-200 shrink-0 max-w-[120px]"
+                  >
+                    <option value="all">All ({scopedViewContacts.length})</option>
+                    {OMNICHANNEL_PLATFORMS.map((p) => {
+                      const cnt = scopedViewContacts.filter((c) => (c.platform || 'telegram') === p.id).length;
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({cnt})
+                        </option>
+                      );
+                    })}
+                    <option value="telegram">
+                      Telegram ({scopedViewContacts.filter((c) => (c.platform || 'telegram') === 'telegram').length})
+                    </option>
+                  </select>
+
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {(
+                      [
+                        'telegram',
+                        'whatsapp',
+                        'viber',
+                        'instagram',
+                        'messenger',
+                        'tiktok',
+                        'snapchat',
+                        'textnow',
+                        'google_voice',
+                        'sms',
+                      ] as MessagingPlatform[]
+                    ).map((plat) => {
+                      const info = channelsStatus?.channels?.[plat];
+                      const st = info?.statusState || (info && info.connectedCount > 0 ? 'connected' : 'inactive');
+                      const isVerifiedLive = st === 'connected' && Boolean(info && (info.verifiedCount ?? info.connectedCount) > 0);
+                      const isWarnState = st === 'unverified' || st === 'sandbox' || st === 'rate_limited';
+                      const isErrState =
+                        st === 'disconnected' ||
+                        st === 'error' ||
+                        Boolean(info && info.connectedCount === 0 && (info.errorCount || 0) > 0);
+                      const isFiltered = platformFilter === plat;
+                      const meta = getPlatformMeta(plat);
+                      const pillTitle = isVerifiedLive
+                        ? `${meta.name}: ${info?.verifiedCount ?? info?.connectedCount} verified live (${info?.activeLabels?.join(', ') || ''})`
+                        : isWarnState
+                        ? `${meta.name}: ${st.replace('_', ' ')} — ${info?.activeLabels?.join(', ') || info?.hasError || 'not live-verified'}`
+                        : isErrState
+                        ? `${meta.name}: disconnected/error (${info?.hasError || 'check Integrations'})`
+                        : `${meta.name}: Not connected yet (click to filter)`;
+                      return (
+                        <button
+                          key={plat}
+                          type="button"
+                          onClick={() => setPlatformFilter((prev) => (prev === plat ? 'all' : plat))}
+                          title={pillTitle}
+                          aria-label={`Filter by ${meta.name}`}
+                          aria-pressed={isFiltered}
+                          className={`relative w-6 h-6 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                            isFiltered
+                              ? 'border-[#3390EC] bg-[#3390EC]/20 ring-1 ring-[#3390EC]/40'
+                              : isVerifiedLive
+                              ? 'border-emerald-300/60 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60'
+                              : isWarnState
+                              ? 'border-amber-300/60 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/30 hover:bg-amber-100/70 dark:hover:bg-amber-950/60'
+                              : isErrState
+                              ? 'border-red-300/60 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/30 hover:bg-red-100/70 dark:hover:bg-red-950/60'
+                              : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] hover:bg-neutral-100 dark:hover:bg-[#242F3D]'
+                          }`}
+                        >
+                          <PlatformLogo platform={plat} size={13} />
+                          {channelsStatus && (isVerifiedLive || isWarnState || isErrState) && (
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full border border-white dark:border-[#17212B] ${
+                                isVerifiedLive ? 'bg-emerald-500' : isWarnState ? 'bg-amber-500' : 'bg-red-500'
+                              }`}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* Live status summary badge (compact, full info in tooltip) */}
+              <div
+                title={
+                  isViewer
+                    ? 'Customer Support Chat'
+                    : showArchived
+                    ? `Archived (${archivedContacts.length})`
+                    : channelsStatus
+                    ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalVerifiedAccounts ?? channelsStatus.totalConnectedAccounts} Live${
+                        (channelsStatus.totalUnverifiedAccounts || 0) > 0 ? ` · ${channelsStatus.totalUnverifiedAccounts} Unverified` : ''
+                      }${(channelsStatus.totalErrorAccounts || 0) > 0 ? ` · ${channelsStatus.totalErrorAccounts} Error` : ''}`
+                    : `${userbotSessions.filter((u) => (u.isConnected || u.isLiveTelegramClient) && u.healthStatus === 'active').length} Userbots Live`
+                }
+                className="hidden xl:inline-flex items-center gap-1 h-7 px-2 rounded-md border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-[10px] font-semibold text-neutral-600 dark:text-neutral-300 tabular-nums whitespace-nowrap shrink-0"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    channelsStatus && (channelsStatus.totalVerifiedAccounts ?? channelsStatus.totalConnectedAccounts) > 0
+                      ? 'bg-emerald-500'
+                      : userbotSessions.some((u) => (u.isConnected || u.isLiveTelegramClient) && u.healthStatus === 'active')
+                      ? 'bg-emerald-500'
+                      : 'bg-neutral-400'
+                  }`}
+                />
+                <span>
+                  {showArchived
+                    ? `Arch ${archivedContacts.length}`
+                    : isViewer
+                    ? `${activeWorkspaceContacts.length}`
+                    : channelsStatus
+                    ? `${channelsStatus.totalConnectedChannels}/10 · ${channelsStatus.totalVerifiedAccounts ?? channelsStatus.totalConnectedAccounts} Live`
+                    : `${userbotSessions.filter((u) => (u.isConnected || u.isLiveTelegramClient) && u.healthStatus === 'active').length} Live`}
+                </span>
+              </div>
+
+              <div className="h-5 w-px bg-neutral-200 dark:bg-neutral-800 shrink-0 mx-0.5" />
+
+              {/* Moderator Badge OR Admin Routing Controls (compact/icon-first) */}
+              {isModerator ? (
+                <div
+                  title={`Assigned to ${currentUser.name} (${activeWorkspaceContacts.length} active · ${totalUnreadThreadsCount} unread)`}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800/60 text-[10px] font-semibold text-purple-700 dark:text-purple-300 whitespace-nowrap shrink-0"
+                >
+                  <UserCheck className="w-3 h-3" />
+                  <span className="max-w-[90px] truncate">{currentUser.name}</span>
+                  <span className="tabular-nums opacity-80">({activeWorkspaceContacts.length})</span>
+                </div>
+              ) : !isViewer && canAssignContacts && onRouteContactsToModerator ? (
+                <>
+                  <select
+                    aria-label="Target user for contact assignment"
+                    title="Assign contacts to user"
+                    value={activeRoutingTargetId}
+                    onChange={(e) => {
+                      setRoutingTargetModId(e.target.value);
+                      onUpdateModeratorRouting?.({ defaultModeratorId: e.target.value });
+                    }}
+                    className="h-7 px-1.5 text-[10px] rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#242F3D] text-neutral-900 dark:text-neutral-100 font-medium max-w-[118px] shrink-0"
+                  >
+                    {assignableUsers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({u.role})
+                      </option>
+                    ))}
+                  </select>
+
+                  {moderatorRouting && onUpdateModeratorRouting && (
+                    <>
+                      <select
+                        aria-label="Auto-assign routing mode"
+                        title="Auto-assign routing mode"
+                        value={moderatorRouting.mode}
+                        onChange={(e) => onUpdateModeratorRouting({ mode: e.target.value as ModeratorRoutingMode })}
+                        className="h-7 px-1.5 text-[10px] rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 max-w-[92px] shrink-0"
+                      >
+                        <option value="specific_moderator">Specific</option>
+                        <option value="round_robin">Round-Robin</option>
+                        <option value="manual">Manual</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateModeratorRouting({ enabled: !moderatorRouting.enabled })}
+                        title={moderatorRouting.enabled ? 'Auto-Route ON — click to turn OFF' : 'Auto-Route OFF — click to turn ON'}
+                        aria-pressed={moderatorRouting.enabled}
+                        className={`h-7 px-1.5 rounded-md text-[10px] font-semibold border transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${
+                          moderatorRouting.enabled
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800'
+                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500 border-neutral-300 dark:border-neutral-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            moderatorRouting.enabled ? 'bg-emerald-500' : 'bg-neutral-400'
+                          }`}
+                        />
+                        <span>{moderatorRouting.enabled ? 'ON' : 'OFF'}</span>
+                      </button>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!activeRoutingTargetId || unassignedTotalCount === 0}
+                    onClick={() => {
+                      const targetUser = assignableUsers.find((u) => u.id === activeRoutingTargetId);
+                      onRouteContactsToModerator(activeRoutingTargetId, 'unassigned');
+                      setRoutingBannerToast(
+                        `Assigned ${unassignedTotalCount} to ${targetUser?.name || 'User'}`
+                      );
+                      setTimeout(() => setRoutingBannerToast(null), 3000);
+                    }}
+                    title={`Assign Unassigned (${unassignedTotalCount}) to selected user`}
+                    aria-label={`Assign Unassigned (${unassignedTotalCount})`}
+                    className="relative h-7 px-1.5 rounded-md border border-purple-200 dark:border-purple-800 bg-purple-50 dark:bg-purple-950/30 text-purple-700 dark:text-purple-300 hover:bg-purple-100 disabled:opacity-40 transition-colors inline-flex items-center gap-1 shrink-0"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span className="text-[10px] font-bold tabular-nums">{unassignedTotalCount}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeRoutingTargetId || contacts.length === 0}
+                    onClick={() => {
+                      const targetUser = assignableUsers.find((u) => u.id === activeRoutingTargetId);
+                      onRouteContactsToModerator(activeRoutingTargetId, 'all');
+                      setRoutingBannerToast(
+                        `Assigned all ${contacts.length} to ${targetUser?.name || 'User'}`
+                      );
+                      setTimeout(() => setRoutingBannerToast(null), 3000);
+                    }}
+                    title={`Assign All (${contacts.length}) to selected user`}
+                    aria-label={`Assign All (${contacts.length})`}
+                    className="h-7 px-1.5 rounded-md bg-purple-600 hover:bg-purple-500 text-white disabled:opacity-40 transition-colors inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span className="text-[10px] font-bold tabular-nums">{contacts.length}</span>
+                  </button>
+
+                  {onDistributeRoundRobin && (
+                    <button
+                      type="button"
+                      disabled={assignableUsers.length === 0 || contacts.length === 0}
+                      onClick={() => {
+                        const rolesToSplit: UserRole[] =
+                          moderatorRouting?.targetRoles && moderatorRouting.targetRoles.length > 0
+                            ? moderatorRouting.targetRoles
+                            : ['member', 'moderator', 'editor', 'admin', 'super_admin'];
+                        onDistributeRoundRobin('all', rolesToSplit);
+                        setRoutingBannerToast(`Distributed across ${rolesToSplit.length} roles`);
+                        setTimeout(() => setRoutingBannerToast(null), 3000);
+                      }}
+                      title="Distribute all contacts evenly across active roles"
+                      aria-label="Distribute all contacts across roles"
+                      className="w-7 h-7 rounded-md border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#242F3D] disabled:opacity-40 transition-colors inline-flex items-center justify-center shrink-0"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  {routingBannerToast && (
+                    <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 whitespace-nowrap px-1">
+                      {routingBannerToast}
+                    </span>
+                  )}
+                </>
+              ) : null}
+
+              <div className="h-5 w-px bg-neutral-200 dark:bg-neutral-800 shrink-0 mx-0.5" />
+
+              {/* Action Icons: Sync, New Chat, Archived, Sort, Auto-Sync, Clear Cache, Archive Inactive */}
+              {onSyncLiveMessages && (
+                <button
+                  type="button"
+                  onClick={() => void handleManualLiveSync()}
+                  disabled={syncingLive}
+                  title="Sync latest inbound and outbound messages"
+                  aria-label="Sync live messages"
+                  className="w-7 h-7 rounded-md bg-neutral-100 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-[#2B394A] transition-colors inline-flex items-center justify-center shrink-0 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingLive ? 'animate-spin text-[#3390EC]' : ''}`} />
+                </button>
+              )}
+
+              {!isViewer && onStartPhoneChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewPhoneError(null);
+                    setIsNewPhoneChatOpen(true);
+                  }}
+                  title="Start real-time live chat with any local or international phone number"
+                  aria-label="New phone chat"
+                  className="h-7 px-2 rounded-md bg-[#3390EC] text-white hover:bg-[#2481dc] shadow-xs transition-colors inline-flex items-center gap-1 shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <PhoneCall className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowArchived((v) => !v)}
+                aria-pressed={showArchived}
+                title={showArchived ? 'Back to Live Inbox' : `Archived chats (${archivedContacts.length})`}
+                aria-label={showArchived ? 'Back to Live Inbox' : `Archived chats (${archivedContacts.length})`}
+                className={`h-7 px-2 rounded-md text-[10px] font-bold transition-colors inline-flex items-center gap-1 shrink-0 ${
+                  showArchived
+                    ? 'bg-[#3390EC] text-white shadow-xs'
+                    : 'bg-neutral-100 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-[#2B394A]'
+                }`}
+              >
+                {showArchived ? <ArchiveRestore className="w-3.5 h-3.5" /> : <Archive className="w-3.5 h-3.5" />}
+                <span className="tabular-nums">{archivedContacts.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setUnreadFirst((v) => !v)}
+                aria-pressed={unreadFirst}
+                title={
+                  unreadFirst
+                    ? 'Order: Unread First — click for Newest First'
+                    : 'Order: Newest First — click for Unread First'
+                }
+                aria-label={unreadFirst ? 'Sort newest first' : 'Sort unread first'}
+                className={`h-7 px-1.5 rounded-md border text-[10px] font-bold transition-colors inline-flex items-center gap-1 shrink-0 ${
+                  unreadFirst
+                    ? 'bg-[#3390EC]/12 border-[#3390EC]/35 text-[#1b6ec2] dark:text-sky-300'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                <ArrowUpDown className="w-3.5 h-3.5" />
+                {totalUnreadThreadsCount > 0 && !showArchived && (
+                  <span className="tabular-nums">{totalUnreadThreadsCount}</span>
+                )}
+              </button>
+
+              {onUpdateAutoChatSync && autoChatSync && (
+                <div className="inline-flex items-center h-7 rounded-md border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] overflow-hidden shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onUpdateAutoChatSync({ enabled: !autoChatSync.enabled })}
+                    title={autoChatSync.enabled ? 'Auto-sync ON — click to pause' : 'Auto-sync paused — click to enable'}
+                    aria-label="Toggle auto sync"
+                    className={`h-full px-1.5 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                      autoChatSync.enabled
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-neutral-500 dark:text-neutral-400'
+                    }`}
+                  >
+                    <Clock className="w-3 h-3" />
+                  </button>
+                  {autoChatSync.enabled && (
+                    <select
+                      aria-label="Auto sync interval"
+                      title="Auto sync interval"
+                      value={String(autoChatSync.intervalSeconds)}
+                      onChange={(e) =>
+                        onUpdateAutoChatSync({ intervalSeconds: Number(e.target.value) || 30 })
+                      }
+                      className="bg-transparent border-l border-neutral-200 dark:border-[#242F3D] px-1 h-full text-[10px] font-mono text-neutral-600 dark:text-neutral-300 focus:outline-none"
+                    >
+                      <option value="15" className="bg-white dark:bg-[#17212B]">15s</option>
+                      <option value="30" className="bg-white dark:bg-[#17212B]">30s</option>
+                      <option value="60" className="bg-white dark:bg-[#17212B]">1m</option>
+                      <option value="120" className="bg-white dark:bg-[#17212B]">2m</option>
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {onClearCache && (
+                <button
+                  type="button"
+                  disabled={clearingCacheLocal}
+                  onClick={async () => {
+                    setClearingCacheLocal(true);
+                    try {
+                      await onClearCache();
+                      setSyncLiveNotice('Cache cleared & duplicate messages cleaned.');
+                    } finally {
+                      setClearingCacheLocal(false);
+                    }
+                  }}
+                  title={
+                    autoCache?.lastClearedAt
+                      ? `Clear cache & deduplicate chats (Last: ${new Date(autoCache.lastClearedAt).toLocaleTimeString()})`
+                      : 'Clear temporary cache & deduplicate chats'
+                  }
+                  aria-label="Clear cache"
+                  className="w-7 h-7 rounded-md border border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-neutral-500 hover:text-amber-600 dark:hover:text-amber-300 transition-colors inline-flex items-center justify-center shrink-0 disabled:opacity-50"
+                >
+                  <Eraser className={`w-3.5 h-3.5 ${clearingCacheLocal ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+
+              {!isViewer && !showArchived && inactiveActiveIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleBatchArchiveInactive}
+                  title={`Archive all ${inactiveActiveIds.length} inactive chat threads`}
+                  aria-label={`Archive ${inactiveActiveIds.length} inactive chats`}
+                  className="h-7 px-1.5 rounded-md text-[10px] font-bold border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors inline-flex items-center gap-1 shrink-0"
+                >
+                  <Archive className="w-3 h-3" />
+                  <span className="tabular-nums">{inactiveActiveIds.length}</span>
+                </button>
+              )}
+
+              {isModerator && activeContact && (
+                <button
+                  type="button"
+                  onClick={() => textareaRef.current?.focus()}
+                  title="Reply to active chat"
+                  className="h-7 px-2 rounded-md bg-purple-600 hover:bg-purple-500 text-white text-[10px] font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  Reply
+                </button>
+              )}
+            </div>
+
+            {/* Far Right: Logout (Viewer) & Full Screen */}
+            <div className="flex items-center gap-1 shrink-0 ml-auto">
+              {isViewer && onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Sign Out"
+                  aria-label="Sign Out"
+                  className="w-7 h-7 rounded-md bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-100 dark:hover:bg-rose-900/50 transition-colors inline-flex items-center justify-center shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {canFullscreenChat &&
+                (onToggleFullScreen && !isFullScreenLocked ? (
+                  <button
+                    type="button"
+                    onClick={onToggleFullScreen}
+                    aria-pressed={isFullScreen}
+                    aria-label={isFullScreen ? 'Exit Full Screen Mode' : 'Enter Full Screen Mode'}
+                    title={isFullScreen ? 'Exit Full Screen Mode (Esc)' : 'Enter Full Screen Mode (hide Sidebar & Header)'}
+                    className={`w-7 h-7 rounded-md border transition-colors inline-flex items-center justify-center shrink-0 ${
+                      isFullScreen
+                        ? 'bg-[#3390EC] text-white border-[#3390EC] hover:bg-[#2481dc]'
+                        : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#242F3D] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-[#2B394A]'
+                    }`}
+                  >
+                    {isFullScreen ? (
+                      <Minimize2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Maximize2 className="w-3.5 h-3.5 text-[#3390EC]" />
+                    )}
+                  </button>
+                ) : (
+                  <span
+                    title="Full Screen"
+                    className="w-7 h-7 rounded-md border border-[#3390EC] bg-[#3390EC] text-white shadow-xs inline-flex items-center justify-center shrink-0"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </span>
+                ))}
+            </div>
+          </div>
+
+          <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
           <div className="flex-1 flex flex-col h-full min-w-0 min-h-0 bg-[#E6EBEE] dark:bg-[#0E1621] relative">
             {activeContact ? (
               <>
@@ -5415,6 +5416,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
       )}

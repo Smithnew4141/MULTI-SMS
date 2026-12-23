@@ -6066,8 +6066,8 @@ export default function App() {
             </div>
           )}
 
-          {/* Main Dashboard Workspace Controls: Hidden completely for Member locked full-screen chat mode */}
-          {!isMemberLockedFullScreen && (
+          {/* Main Dashboard Workspace Controls: Hidden on Live Chat (merged into Live Chat bar) and Member locked full-screen chat mode */}
+          {!isMemberLockedFullScreen && effectiveTab !== 'live_chat' && (
             <div className="shrink-0 px-4 py-1.5 border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 text-xs z-20">
               <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
                 <span className="font-semibold text-neutral-800 dark:text-neutral-100">
