@@ -1,6 +1,6 @@
 {
   "name": "TelePulse Enterprise CRM & Telegram Bulk Messaging",
-  "description": "Telepluse CRM omnichannel broadcasting platform supporting Telegram, WhatsApp, Viber, Instagram, Facebook Messenger, TikTok, Snapchat, TextNow, Google Voice, and SMS with real-time rich media live chat and contact filtering.",
+  "description": "TELEPLUSE Multi CRM Enterprise platform supporting Telegram, WhatsApp, Viber, Instagram, Facebook Messenger, TikTok, Snapchat, TextNow, Google Voice, and SMS with real-time rich media live chat and contact filtering.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

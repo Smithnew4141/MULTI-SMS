@@ -171,7 +171,7 @@ export const ROLE_PERMISSION_MATRIX: RoleMatrixRow[] = [
   {
     key: 'broadcast',
     feature: 'Broadcast',
-    description: 'Omnichannel and Bot Hub bulk dispatch to opted-in audiences.',
+    description: 'Telepluse and Bot Hub bulk dispatch to opted-in audiences.',
     values: {
       super_admin: 'Full',
       admin: 'Control',

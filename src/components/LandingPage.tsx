@@ -48,7 +48,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-sky-500 text-white font-bold shadow-md shadow-sky-500/20">
             <Send className="w-4 h-4 -rotate-12 translate-x-0.5" />
           </div>
-          <span className="font-bold text-base sm:text-lg tracking-tight">Telepluse CRM</span>
+          <span className="font-bold text-base sm:text-lg tracking-tight">TELEPLUSE</span>
         </div>
 
         <div className="hidden lg:flex items-center gap-6 text-xs text-neutral-400">
@@ -352,7 +352,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Footer */}
       <footer className="border-t border-neutral-900 py-8 px-6 text-center text-xs text-neutral-500">
-        <p>© 2026 Telepluse CRM &amp; Omnichannel Broadcasting. Designed for seamless Google Cloud &amp; WordPress integrations.</p>
+        <p>© 2026 TELEPLUSE · Multi CRM Enterprise. Designed for seamless Google Cloud &amp; WordPress integrations.</p>
       </footer>
     </div>
   );

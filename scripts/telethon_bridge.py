@@ -122,13 +122,42 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
             await client.connect()
             sent = await client.send_code_request(phone)
             pending_session = client.session.save()
-            sent_type = type(getattr(sent, "type", None)).__name__ if getattr(sent, "type", None) else "SentCode"
+            sent_type_obj = getattr(sent, "type", None)
+            next_type_obj = getattr(sent, "next_type", None)
+            sent_type = type(sent_type_obj).__name__ if sent_type_obj else "SentCode"
+            next_type = type(next_type_obj).__name__ if next_type_obj else None
+            resend_timeout = int(getattr(sent, "timeout", 0) or 0)
+            is_via_app = "App" in sent_type
+            if is_via_app:
+                delivery_channel = "telegram_app"
+                delivery_label = "Telegram App (+42777 Service Chat)"
+                user_msg = (
+                    f"Telegram sent the 5-digit OTP to your active Telegram app (+42777) for {phone} — NOT via SMS."
+                )
+            elif "Sms" in sent_type:
+                delivery_channel = "sms"
+                delivery_label = "SMS Text Message"
+                user_msg = f"Telegram sent the OTP via SMS to {phone}."
+            elif "Call" in sent_type:
+                delivery_channel = "call"
+                delivery_label = "Phone Call Verification"
+                user_msg = f"Telegram initiated a verification call to {phone}."
+            else:
+                delivery_channel = "mtproto"
+                delivery_label = sent_type
+                user_msg = f"Telegram sent the OTP via {sent_type} to {phone}."
             return {
                 "success": True,
                 "phone": phone,
                 "phoneCodeHash": sent.phone_code_hash,
                 "pendingSessionString": pending_session,
                 "deliveryType": sent_type,
+                "deliveryChannel": delivery_channel,
+                "deliveryLabel": delivery_label,
+                "isCodeViaApp": is_via_app,
+                "nextDeliveryType": next_type,
+                "resendTimeoutSec": resend_timeout or (60 if is_via_app else 0),
+                "message": user_msg,
                 "dcId": getattr(client.session, "dc_id", None),
             }
         except errors.FloodWaitError as fw:

@@ -48,7 +48,11 @@ import {
   saveBulkPolicyConfig,
   type VaultEntryStored,
 } from './server/vaultAndMonitorService';
-import { getAuthorizedAdminEmail, getConfiguredPublicBaseUrl } from './server/config';
+import {
+  getAuthorizedAdminEmail,
+  getConfiguredPublicBaseUrl,
+  shouldUseTelegramWss,
+} from './server/config';
 import {
   clearExpiredGeoIpCache,
   iso2ToFlag,
@@ -647,6 +651,92 @@ app.get('/api/otp-gateway/events', requireIntegrationManagerToken, (_req: Reques
     handshakeState: otpHandshakeState,
     wsPath: '/ws/otp-gateway',
     connectedClients: otpWsClients.size,
+  });
+});
+
+// Non-secret live diagnostics for OTP delivery channels on Google Cloud / production
+app.get('/api/otp-gateway/diagnostics', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const hasOtpWebhookSecret = Boolean(String(process.env.OTP_WEBHOOK_SECRET || '').trim());
+  const hasOmniWebhookSecret = Boolean(String(process.env.OMNICHANNEL_WEBHOOK_SECRET || '').trim());
+  const hasTgWebhookSecret = Boolean(String(process.env.TELEGRAM_WEBHOOK_SECRET || '').trim());
+  const hasResendKey = Boolean(String(process.env.RESEND_API_KEY || '').trim());
+  const hasEmailWebhook = Boolean(String(process.env.EMAIL_WEBHOOK_URL || '').trim());
+  const hasAdminTgChat = Boolean(String(process.env.ADMIN_TELEGRAM_CHAT_ID || '').trim());
+  const hasBotToken = Boolean(String(process.env.BOT_TOKEN || '').trim());
+  const hasDefaultTgApi = Boolean(
+    (String(process.env.TELEGRAM_API_ID || '').trim() && String(process.env.TELEGRAM_API_HASH || '').trim()) ||
+      (String(process.env.TG_API_ID || '').trim() && String(process.env.TG_API_HASH || '').trim())
+  );
+  const hasPublicBaseUrl = Boolean(getConfiguredPublicBaseUrl());
+  const hasTextNowRelay = Boolean(String(process.env.TEXTNOW_SIGNUP_RELAY_URL || '').trim());
+  const hasGoogleVoiceRelay = Boolean(String(process.env.GOOGLE_VOICE_RELAY_URL || '').trim());
+  const hasUsCaProxyList = Boolean(String(process.env.US_CA_PROXY_LIST || process.env.GLOBAL_PROXY_LIST || '').trim());
+  const telethonBridgeExists = fs.existsSync(path.resolve(process.cwd(), 'scripts', 'telethon_bridge.py'));
+  const lastErrorEvent = otpGatewayEvents.find((e) => e.eventType === 'otp_error') || null;
+
+  const warnings: string[] = [];
+  if (!hasOtpWebhookSecret && !hasOmniWebhookSecret) {
+    warnings.push('OTP_WEBHOOK_SECRET and OMNICHANNEL_WEBHOOK_SECRET are missing — inbound SMS/omnichannel OTP webhooks will return HTTP 401.');
+  }
+  if (!hasTgWebhookSecret) {
+    warnings.push('TELEGRAM_WEBHOOK_SECRET is missing — Telegram Bot webhook callbacks will be rejected.');
+  }
+  if (!hasResendKey && !hasEmailWebhook && !(hasAdminTgChat && hasBotToken)) {
+    warnings.push('No outbound email OTP provider configured (set RESEND_API_KEY, EMAIL_WEBHOOK_URL, or BOT_TOKEN + ADMIN_TELEGRAM_CHAT_ID).');
+  }
+  if (!hasPublicBaseUrl) {
+    warnings.push('PUBLIC_APP_URL / APP_URL (HTTPS) is not set — external platforms (WhatsApp/Viber/Twilio/Telegram) need a public HTTPS URL for webhooks and media.');
+  }
+  if (!hasDefaultTgApi) {
+    warnings.push('Server default TELEGRAM_API_ID / TELEGRAM_API_HASH not set (users must enter valid my.telegram.org credentials in the UI).');
+  }
+  if (!shouldUseTelegramWss()) {
+    warnings.push('TELEGRAM_USE_WSS is disabled; automatic WSS fallback over port 443 is active if raw TCP MTProto times out.');
+  }
+
+  return res.json({
+    success: true,
+    nodeEnv: process.env.NODE_ENV || 'development',
+    port: PORT,
+    channels: {
+      telegramMtproto: {
+        defaultApiConfigured: hasDefaultTgApi,
+        useWssDefault: shouldUseTelegramWss(),
+        autoWssFallback: true,
+        pendingOtpSessions: pendingAuthMap.size,
+      },
+      telethon: {
+        bridgeScriptExists: telethonBridgeExists,
+        pendingOtps: pendingTelethonOtps.size,
+      },
+      emailOtp: {
+        resendConfigured: hasResendKey,
+        emailWebhookConfigured: hasEmailWebhook,
+        telegramAdminFallbackConfigured: hasAdminTgChat && hasBotToken,
+        ready: hasResendKey || hasEmailWebhook || (hasAdminTgChat && hasBotToken),
+      },
+      webhooks: {
+        otpWebhookSecretConfigured: hasOtpWebhookSecret,
+        omnichannelWebhookSecretConfigured: hasOmniWebhookSecret,
+        telegramWebhookSecretConfigured: hasTgWebhookSecret,
+        publicBaseUrlConfigured: hasPublicBaseUrl,
+      },
+      textnow: {
+        relayConfigured: hasTextNowRelay,
+        proxyListConfigured: hasUsCaProxyList,
+      },
+      googleVoice: {
+        relayConfigured: hasGoogleVoiceRelay,
+      },
+    },
+    otpGatewayWs: {
+      wsPath: '/ws/otp-gateway',
+      connectedClients: otpWsClients.size,
+      recentEventsCount: otpGatewayEvents.length,
+      handshakePhase: otpHandshakeState.phase,
+      lastError: lastErrorEvent ? { timestamp: lastErrorEvent.timestamp, message: lastErrorEvent.message } : null,
+    },
+    warnings,
   });
 });
 
@@ -1465,13 +1555,18 @@ function applyMtprotoServerToClient(client: TelegramClient, mtprotoServer?: Stor
 function buildTelegramClientOptions(
   proxy?: ProxyConfig,
   shortLived = false,
-  mtprotoServer?: StoredMtprotoServerConfig
+  mtprotoServer?: StoredMtprotoServerConfig,
+  forceWss?: boolean
 ) {
+  const useWss =
+    typeof forceWss === 'boolean'
+      ? forceWss
+      : !(proxy?.enabled && proxy.host?.trim()) && shouldUseTelegramWss();
   const opts: any = {
     connectionRetries: shortLived ? 2 : 4,
     retryDelay: 1000,
     timeout: 15,
-    useWSS: false,
+    useWSS: useWss,
     autoReconnect: !shortLived,
     testServers: mtprotoServer?.mode === 'test',
   };
@@ -2333,16 +2428,37 @@ app.post('/api/userbots/send-code', requireTelegramIntegrationToken, async (req:
   }
 
   let client: TelegramClient | null = null;
+  let transportUsed: 'tcp' | 'wss' = !proxyCfg.enabled && shouldUseTelegramWss() ? 'wss' : 'tcp';
   const tStart = Date.now();
   try {
     client = new TelegramClient(
       new StringSession(''),
       numericApiId,
       useApiHash,
-      buildTelegramClientOptions(proxyCfg, false, serverCfg)
+      buildTelegramClientOptions(proxyCfg, false, serverCfg, transportUsed === 'wss')
     );
     applyMtprotoServerToClient(client, serverCfg);
-    await connectTelegramClientSafely(client, 18000);
+    try {
+      await connectTelegramClientSafely(client, 15000);
+    } catch (connErr: any) {
+      const connMsg = String(connErr?.errorMessage || connErr?.message || connErr || '');
+      const canFallbackWss =
+        !proxyCfg.enabled &&
+        transportUsed !== 'wss' &&
+        !serverCfg?.serverAddress &&
+        /timeout|timed out|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|Unable to establish/i.test(connMsg);
+      if (!canFallbackWss) throw connErr;
+      await safeDestroyTelegramClient(client);
+      transportUsed = 'wss';
+      client = new TelegramClient(
+        new StringSession(''),
+        numericApiId,
+        useApiHash,
+        buildTelegramClientOptions(proxyCfg, false, serverCfg, true)
+      );
+      applyMtprotoServerToClient(client, serverCfg);
+      await connectTelegramClientSafely(client, 18000);
+    }
 
     let sendRes: any = await invokeWithDcMigration(client, () =>
       client!.invoke(
@@ -2367,11 +2483,13 @@ app.post('/api/userbots/send-code', requireTelegramIntegrationToken, async (req:
     let smsSwitchNote = '';
     if (forceSms && /SentCodeTypeApp/i.test(String(sendRes?.type?.className || ''))) {
       try {
-        const resendRes: any = await client.invoke(
-          new Api.auth.ResendCode({
-            phoneNumber: cleanPhone,
-            phoneCodeHash: sendRes.phoneCodeHash,
-          })
+        const resendRes: any = await invokeWithDcMigration(client, () =>
+          client!.invoke(
+            new Api.auth.ResendCode({
+              phoneNumber: cleanPhone,
+              phoneCodeHash: sendRes.phoneCodeHash,
+            })
+          )
         );
         if (resendRes && resendRes.phoneCodeHash) {
           sendRes = resendRes;
@@ -2446,6 +2564,7 @@ app.post('/api/userbots/send-code', requireTelegramIntegrationToken, async (req:
       nextDeliveryChannel: nextDelivery?.channel || null,
       resendTimeoutSec,
       dcId,
+      transport: transportUsed,
       isLiveTelegramClient: true,
       message: userMessage,
     });
@@ -5563,6 +5682,16 @@ app.post('/api/telethon/send-code', requireTelegramIntegrationToken, async (req:
   }
   const result = await runTelethonBridge({ action: 'send_code', phone, apiId, apiHash }, 30000);
   if (!result.success) {
+    emitOtpGatewayEvent({
+      source: 'telethon_bridge' as any,
+      eventType: 'otp_error',
+      phone,
+      dcId: null,
+      deliveryChannel: 'telethon',
+      handshakeCompleted: false,
+      simulated: false,
+      message: `Telethon OTP request failed for ${phone}: ${result.error || 'Unknown error'}`,
+    });
     return res.status(400).json(result);
   }
   const otpToken = `tlotp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -5575,11 +5704,27 @@ app.post('/api/telethon/send-code', requireTelegramIntegrationToken, async (req:
     pendingSessionString: result.pendingSessionString,
     createdAt: Date.now(),
   });
+  emitOtpGatewayEvent({
+    source: 'telethon_bridge' as any,
+    eventType: 'otp_request_sent',
+    phone: result.phone || phone,
+    dcId: result.dcId ?? null,
+    deliveryChannel: result.deliveryChannel || 'telegram_app',
+    handshakeCompleted: false,
+    simulated: false,
+    message: result.message || `Telethon OTP sent to ${result.phone || phone} (${result.deliveryLabel || result.deliveryType || 'Telegram'}).`,
+  });
   res.json({
     success: true,
     otpToken,
     phone: result.phone || phone,
     deliveryType: result.deliveryType,
+    deliveryChannel: result.deliveryChannel || 'mtproto',
+    deliveryLabel: result.deliveryLabel || result.deliveryType || 'Telegram OTP',
+    isCodeViaApp: Boolean(result.isCodeViaApp),
+    nextDeliveryType: result.nextDeliveryType || null,
+    resendTimeoutSec: Number(result.resendTimeoutSec || 0),
+    message: result.message,
     dcId: result.dcId ?? null,
     phoneCodeHash: result.phoneCodeHash,
     pendingSessionString: result.pendingSessionString,
@@ -9736,13 +9881,38 @@ app.post('/api/mtproto/send-code', requireTelegramIntegrationToken, async (req: 
   sessionData.phone = cleanPhone;
 
   let client: TelegramClient | null = null;
+  let transportUsed: 'tcp' | 'wss' = shouldUseTelegramWss() ? 'wss' : 'tcp';
   try {
     if (activeClient) {
       await safeDestroyTelegramClient(activeClient);
       activeClient = null;
     }
-    client = new TelegramClient(new StringSession(''), numericApiId, useApiHash, buildTelegramClientOptions(undefined, false));
-    await connectTelegramClientSafely(client, 18000);
+    client = new TelegramClient(
+      new StringSession(''),
+      numericApiId,
+      useApiHash,
+      buildTelegramClientOptions(undefined, false, undefined, transportUsed === 'wss')
+    );
+    try {
+      await connectTelegramClientSafely(client, 15000);
+    } catch (connErr: any) {
+      const connMsg = String(connErr?.errorMessage || connErr?.message || connErr || '');
+      if (
+        transportUsed === 'wss' ||
+        !/timeout|timed out|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|Unable to establish/i.test(connMsg)
+      ) {
+        throw connErr;
+      }
+      await safeDestroyTelegramClient(client);
+      transportUsed = 'wss';
+      client = new TelegramClient(
+        new StringSession(''),
+        numericApiId,
+        useApiHash,
+        buildTelegramClientOptions(undefined, false, undefined, true)
+      );
+      await connectTelegramClientSafely(client, 18000);
+    }
     const result = await invokeWithDcMigration(client, () =>
       client!.sendCode({ apiId: numericApiId, apiHash: useApiHash }, cleanPhone)
     );
@@ -9768,7 +9938,13 @@ app.post('/api/mtproto/send-code', requireTelegramIntegrationToken, async (req: 
       success: true,
       phoneCodeHash: result.phoneCodeHash,
       isCodeSent: true,
-      message: `Verification code sent to ${cleanPhone} via Telegram.`,
+      isCodeViaApp: Boolean(result.isCodeViaApp),
+      deliveryChannel: result.isCodeViaApp ? 'telegram_app' : 'sms',
+      deliveryLabel: result.isCodeViaApp ? 'Telegram App (+42777 Service Chat)' : 'SMS Text Message',
+      transport: transportUsed,
+      message: result.isCodeViaApp
+        ? `Telegram sent the 5-digit OTP to your active Telegram app (+42777) for ${cleanPhone} — NOT via SMS.`
+        : `Verification code sent to ${cleanPhone} via Telegram (${transportUsed.toUpperCase()}).`,
     });
   } catch (err: any) {
     emitOtpGatewayEvent({
@@ -19549,6 +19725,12 @@ app.post('/api/crm/contacts/deduplicate', requireOperationsToken, (req: Request,
       .filter((c) => !removedSet.has(c.id))
       .map((c) => contactById.get(c.id) || c);
   } else if (mode === 'all') {
+    if (actorRole === 'editor') {
+      return res.status(403).json({
+        success: false,
+        error: 'Editors can only deduplicate assigned contacts or platforms via explicit groups.',
+      });
+    }
     const resDedup = deduplicateContactListPreservingChats(crmStore.contacts);
     crmStore.contacts = resDedup.contacts;
     removedIds.push(...resDedup.removedIds);

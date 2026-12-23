@@ -5609,9 +5609,13 @@ export default function App() {
     }
   };
 
-  const renderNotificationBell = (variant: 'header' | 'dark') => (
+  const renderNotificationBell = (
+    variant: 'header' | 'dark',
+    popoverPlacement: 'bottom-right' | 'right-end' | 'top-left' = 'bottom-right'
+  ) => (
     <NotificationBell
       variant={variant}
+      popoverPlacement={popoverPlacement}
       notifications={allNotifications}
       readIds={notifReadIds}
       dismissedIds={notifDismissedIds}
@@ -5759,7 +5763,26 @@ export default function App() {
                 ).length
               }
               activeCampaignCount={campaigns.filter((c) => c.status === 'running').length}
+              theme={theme}
+              onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              onOpenAppearance={() => setShowAppearanceModal(true)}
               onLogout={handleLogout}
+              googleSync={googleSync}
+              onTriggerGoogleSync={handleTriggerGoogleSync}
+              firebaseUser={authReady ? firebaseUser : null}
+              onGoogleSignIn={
+                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignIn : undefined
+              }
+              onGoogleSignOut={
+                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignOut : undefined
+              }
+              onClearCache={handleClearCache}
+              onRefreshApp={handleRefreshApp}
+              isRefreshingApp={isRefreshingApp}
+              siteLang={siteLang}
+              onSiteLanguageChange={handleSiteLanguageChange}
+              isTranslatingSite={isTranslatingSite}
+              notificationBell={renderNotificationBell('header', 'right-end')}
             />
 
             {/* Sidebar-to-Main Content Vertical Drag Handle */}
@@ -5823,8 +5846,19 @@ export default function App() {
           {!isMemberLockedFullScreen && (
             <div className="shrink-0 px-4 py-1.5 border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 text-xs z-20">
               <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
-                <span className="font-semibold text-neutral-800 dark:text-neutral-100 capitalize">
-                  {effectiveTab === 'phone_filter' ? 'Filtering contacts' : effectiveTab.replace(/_/g, ' ')}
+                <span className="font-semibold text-neutral-800 dark:text-neutral-100">
+                  {({
+                    dashboard: 'Dashboard',
+                    campaigns: 'Broadcast & Campaigns',
+                    integrations: 'Integrations',
+                    phone_filter: 'Filtering Contacts',
+                    contacts: 'Contact Management',
+                    live_chat: 'Customer Live Chat',
+                    wordpress: 'WordPress CMS Bridge',
+                    cloud_storage: 'Secure Cloud Storage',
+                    team_rbac: 'Team & RBAC Security',
+                    audit_logs: 'Activity & Audit Logs',
+                  } as Record<string, string>)[effectiveTab] || effectiveTab.replace(/_/g, ' ')}
                 </span>
                 <span className="text-neutral-300 dark:text-neutral-700">|</span>
                 <span className="text-[11px] font-mono tabular-nums text-neutral-500 dark:text-neutral-400">

@@ -2162,7 +2162,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
             </>
           ) : isAdmin ? (
             <span>
-              Omnichannel Live Chat · Messenger, TikTok, Snapchat, Viber, WhatsApp, TextNow, Google Voice, Instagram, SMS &amp; Telegram
+              Telepluse Live Chat · Messenger, TikTok, Snapchat, Viber, WhatsApp, TextNow, Google Voice, Instagram, SMS &amp; Telegram
             </span>
           ) : null}
         </div>
@@ -2624,7 +2624,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     ? 'Customer Support Chat'
                     : channelsStatus
                     ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalConnectedAccounts} Connected`
-                    : `${userbotSessions.filter((u) => u.healthStatus === 'active').length} Userbots Active · Omnichannel`}
+                    : `${userbotSessions.filter((u) => u.healthStatus === 'active').length} Userbots Active · Telepluse`}
                 </span>
               </div>
 
@@ -2948,7 +2948,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     ? 'All caught up! No unread conversations.'
                     : isModerator || isViewer
                     ? 'No conversations assigned to you yet.'
-                    : 'No matching omnichannel conversations.'}
+                    : 'No matching Telepluse conversations.'}
                 </div>
                 {normalizedSearch && (
                   <button
@@ -5238,7 +5238,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                     <p>
                       {isModerator || isViewer
                         ? 'Select a conversation or start a new Live Chat to begin replying.'
-                        : 'Select an omnichannel conversation to start chatting.'}
+                        : 'Select a Telepluse conversation to start chatting.'}
                     </p>
                   </>
                 )}

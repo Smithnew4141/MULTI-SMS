@@ -1111,7 +1111,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
             ...(c.websiteUri ? { website: c.websiteUri.slice(0, 200) } : {}),
             ...(c.googleMapsUri ? { googleMapsUrl: c.googleMapsUri.slice(0, 200) } : {}),
           },
-          notes: (c.notes || `Extracted via Filtering contacts (${c.source})`).slice(0, 1900),
+          notes: (c.notes || `Extracted via Filtering Contacts (${c.source})`).slice(0, 1900),
         };
       });
 
@@ -1874,7 +1874,7 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-bold tracking-tight text-neutral-900 dark:text-white">
-              Filtering contacts
+              Filtering Contacts
             </h1>
             <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
               8 Platforms + Google Maps + Excel Export

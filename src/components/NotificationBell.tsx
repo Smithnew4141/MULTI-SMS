@@ -40,6 +40,7 @@ interface NotificationBellProps {
   onToggleDesktopAlerts: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
+  popoverPlacement?: 'bottom-right' | 'right-end' | 'top-left';
 }
 
 const CATEGORY_LABELS: Record<NotificationCategory, string> = {
@@ -74,6 +75,7 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
   onToggleDesktopAlerts,
   soundEnabled,
   onToggleSound,
+  popoverPlacement = 'bottom-right',
 }) => {
   const [open, setOpen] = useState(false);
   const [showAudioSettings, setShowAudioSettings] = useState(false);
@@ -156,7 +158,15 @@ export const NotificationBell: React.FC<NotificationBellProps> = ({
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xl z-50 overflow-hidden text-left">
+        <div
+          className={`${
+            popoverPlacement === 'right-end'
+              ? 'fixed inset-x-3 bottom-16 sm:inset-auto sm:absolute sm:left-full sm:bottom-0 sm:ml-2 sm:w-96 max-h-[75vh]'
+              : popoverPlacement === 'top-left'
+              ? 'fixed inset-x-3 bottom-16 sm:inset-auto sm:absolute sm:left-0 sm:bottom-full sm:mb-2 sm:w-96 max-h-[75vh]'
+              : 'absolute right-0 mt-2 w-80 sm:w-96'
+          } rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xl z-[120] overflow-hidden text-left`}
+        >
           <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-bold text-neutral-900 dark:text-white">

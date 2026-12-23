@@ -1277,7 +1277,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       const issueCount = verifiedList.filter((c) => c.status === 'inactive' || c.lastTestOk === false || Boolean(c.lastError)).length;
       setStatusBanner({
         type: issueCount > 0 && activeCount === 0 ? 'error' : 'success',
-        text: `Live status verification complete: ${activeCount} healthy, ${issueCount} inactive/issue across ${verifiedList.length} omnichannel account(s).`,
+        text: `Live status verification complete: ${activeCount} healthy, ${issueCount} inactive/issue across ${verifiedList.length} Telepluse account(s).`,
       });
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err?.message || 'Live status verification failed.' });

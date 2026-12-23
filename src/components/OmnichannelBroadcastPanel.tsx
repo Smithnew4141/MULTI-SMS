@@ -1539,7 +1539,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Recent Omnichannel Broadcasts</span>
+                  <span>Recent Telepluse Broadcasts</span>
                 </span>
                 <span className="text-[10px] text-neutral-400">
                   {dispatches.length} run(s)

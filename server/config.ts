@@ -32,3 +32,9 @@ export function getConfiguredPublicBaseUrl(): string {
 export function getGeoIpDataFilePath(): string {
   return String(process.env.GEOIP_DATA_FILE || '').trim();
 }
+
+export function shouldUseTelegramWss(): boolean {
+  const raw = String(process.env.TELEGRAM_USE_WSS || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on';
+}
+

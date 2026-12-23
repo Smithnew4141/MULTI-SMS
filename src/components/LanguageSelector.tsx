@@ -23,6 +23,8 @@ interface LanguageSelectorProps {
   isTranslating?: boolean;
   variant?: 'header' | 'dark';
   compact?: boolean;
+  popoverPlacement?: 'bottom-right' | 'right-end' | 'top-left';
+  fullWidth?: boolean;
 }
 
 export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
@@ -31,6 +33,8 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
   isTranslating = false,
   variant = 'header',
   compact = false,
+  popoverPlacement = 'bottom-right',
+  fullWidth = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -95,34 +99,48 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
 
   const isDarkVariant = variant === 'dark';
 
+  const popoverPositionClasses =
+    popoverPlacement === 'right-end'
+      ? 'fixed inset-x-3 bottom-16 sm:inset-auto sm:absolute sm:left-full sm:bottom-0 sm:ml-2 sm:w-[520px] md:w-[620px] max-h-[75vh]'
+      : popoverPlacement === 'top-left'
+      ? 'fixed inset-x-3 bottom-16 sm:inset-auto sm:absolute sm:left-0 sm:bottom-full sm:mb-2 sm:w-[520px] md:w-[620px] max-h-[75vh]'
+      : 'fixed inset-x-3 top-16 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-[540px] md:w-[660px] max-h-[82vh]';
+
   return (
-    <div ref={containerRef} className="relative" data-no-translate="true" translate="no">
+    <div
+      ref={containerRef}
+      className={`relative ${fullWidth ? 'w-full' : ''}`}
+      data-no-translate="true"
+      translate="no"
+    >
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={`Website Language: ${activeLang.name} — Click to translate into 249+ languages`}
-        className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+        className={`${fullWidth ? 'w-full justify-between' : ''} flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
           isDarkVariant
             ? 'border-neutral-800 bg-neutral-900 hover:bg-neutral-800 text-neutral-200'
-            : 'border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200'
+            : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-neutral-100 dark:hover:bg-neutral-900 text-neutral-700 dark:text-neutral-200'
         }`}
       >
-        {isTranslating ? (
-          <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
-        ) : (
-          <Globe2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-        )}
-        <span className="max-w-[120px] truncate">{buttonLabel}</span>
-        <ChevronDown className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+        <span className="flex items-center gap-1.5 min-w-0">
+          {isTranslating ? (
+            <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
+          ) : (
+            <Globe2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+          )}
+          <span className="max-w-[120px] truncate">{buttonLabel}</span>
+        </span>
+        <ChevronDown className={`w-3.5 h-3.5 text-neutral-400 transition-transform shrink-0 ${open ? 'rotate-180' : ''}`} />
       </button>
 
       {open && (
         <div
           role="dialog"
           aria-label="Choose website language"
-          className="fixed inset-x-3 top-16 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-[540px] md:w-[660px] max-h-[82vh] flex flex-col rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 shadow-2xl z-[100] overflow-hidden"
+          className={`${popoverPositionClasses} flex flex-col rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 shadow-2xl z-[120] overflow-hidden`}
         >
           {/* Modal / Popover Header */}
           <div className="px-4 py-3 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3 bg-neutral-50/90 dark:bg-neutral-900/90">

@@ -1172,7 +1172,7 @@ export const AutomationAndVaultPanel: React.FC<AutomationAndVaultPanelProps> = (
                 <span>24/7 Account Monitor &amp; Auto-Reconnect Robot</span>
               </h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                Automatically checks Telegram Userbots, Telethon StringSessions, all 10 omnichannel accounts, and encrypted Vault entries, restoring disconnected sessions cleanly.
+                Automatically checks Telegram Userbots, Telethon StringSessions, all 10 Telepluse accounts, and encrypted Vault entries, restoring disconnected sessions cleanly.
               </p>
             </div>
 
@@ -1262,7 +1262,7 @@ export const AutomationAndVaultPanel: React.FC<AutomationAndVaultPanelProps> = (
                 Telethon Sessions: <strong>{monitorSummary.telethonConnected}/{monitorSummary.telethonSessions}</strong>
               </span>
               <span>
-                Omnichannel Accounts: <strong>{monitorSummary.omnichannelActive}/{monitorSummary.omnichannelAccounts}</strong>
+                Telepluse Accounts: <strong>{monitorSummary.omnichannelActive}/{monitorSummary.omnichannelAccounts}</strong>
               </span>
               <span>
                 Vault Entries: <strong>{monitorSummary.vaultEntries}</strong>
@@ -1432,7 +1432,7 @@ export const AutomationAndVaultPanel: React.FC<AutomationAndVaultPanelProps> = (
 
           {testAccountOptions.length === 0 ? (
             <div className="p-4 rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 text-xs text-neutral-500 dark:text-neutral-400">
-              No connected Telegram or omnichannel accounts found yet. Connect an account in Platform Channels first.
+              No connected Telegram or Telepluse accounts found yet. Connect an account in Platform Channels first.
             </div>
           ) : (
             <>

@@ -56,7 +56,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     tagline: 'Telegram Bulk Messaging & WordPress CMS Automation Platform',
     dashboard: 'Dashboard',
     campaigns: 'Broadcast',
-    phoneFilter: 'Filtering contacts',
+    phoneFilter: 'Filtering Contacts',
     contacts: 'Contact Management & CRM',
     contactManagement: 'Contact Management',
     contactList: 'Contacts Directory',

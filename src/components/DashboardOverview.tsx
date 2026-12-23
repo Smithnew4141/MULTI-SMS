@@ -126,7 +126,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-neutral-900 dark:text-white">
-            Telegram MTProto CRM &amp; Fleet Command Center
+            Telepluse Multi CRM Dashboard
           </h1>
           <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 max-w-2xl leading-relaxed">
             Multi-session Userbot health monitoring, automatic Opt-In/Opt-Out enforcement, load-balanced delivery analytics, and moderator routing (Port {currentUser.assignedPort}).
