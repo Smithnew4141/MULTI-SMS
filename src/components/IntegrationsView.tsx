@@ -41,6 +41,9 @@ import {
   MessagingPlatform,
   OmnichannelConnection,
   OmnichannelPlatform,
+  PlatformConnectionState,
+  StatusReportItem,
+  StatusVerificationReport,
   TelegramBotConfig,
   TelethonQueuedTarget,
   TextNowProxyNode,
@@ -86,22 +89,43 @@ interface BotPoolSlot {
   lastVerifiedAt?: string;
 }
 
+interface TelethonSessionSummary {
+  id: string;
+  label: string;
+  phone?: string;
+  apiId?: string;
+  dcId?: number | null;
+  isConnected: boolean;
+  lastVerifiedAt?: string;
+  lastError?: string;
+  account?: {
+    id?: string;
+    firstName?: string;
+    lastName?: string;
+    username?: string;
+    phone?: string;
+  };
+}
+
 interface UnifiedAccountRow {
   uid: string;
-  sourceKind: 'omnichannel' | 'telegram_userbot' | 'telegram_bot';
+  sourceKind: 'omnichannel' | 'telegram_userbot' | 'telegram_bot' | 'telethon';
   rawId: string;
   platform: MessagingPlatform;
   label: string;
   identifier: string;
   modeOrType: string;
+  state: PlatformConnectionState;
   isActive: boolean;
   statusText: string;
   detailText: string;
   lastCheckedAt?: string;
+  latencyMs?: number;
   statsText: string;
   omnichannelConn?: OmnichannelConnection;
   userbotSession?: UserbotSession;
   botSlot?: BotPoolSlot;
+  telethonSession?: TelethonSessionSummary;
 }
 
 interface IntegrationsViewProps {
@@ -309,9 +333,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   // Connected data state
   const [connections, setConnections] = useState<OmnichannelConnection[]>([]);
   const [botSlots, setBotSlots] = useState<BotPoolSlot[]>([]);
+  const [telethonSessions, setTelethonSessions] = useState<TelethonSessionSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [verifyingAllStatuses, setVerifyingAllStatuses] = useState(false);
-  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [lastVerificationReport, setLastVerificationReport] = useState<StatusVerificationReport | null>(null);
+  const [showReportDetails, setShowReportDetails] = useState(true);
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   // Omnichannel account add/edit form
   const [editingConnId, setEditingConnId] = useState<string | null>(null);
@@ -478,9 +505,23 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
             })
             .catch(() => {})
         );
+        reqs.push(
+          fetch('/api/telethon/sessions', {
+            headers: { Authorization: `Bearer ${authToken}` },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (data?.success && Array.isArray(data.sessions)) {
+                setTelethonSessions(data.sessions);
+              }
+            })
+            .catch(() => {})
+        );
       }
       reqs.push(
-        fetch('/api/api-pool')
+        fetch('/api/api-pool', {
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        })
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (Array.isArray(data?.apis)) {
@@ -1278,22 +1319,224 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     if (!authToken) return;
     setVerifyingAllStatuses(true);
     setStatusBanner(null);
+    const nowIso = new Date().toISOString();
+    const authHeaders = { Authorization: `Bearer ${authToken}` };
+    const reportItems: StatusReportItem[] = [];
+
     try {
-      const res = await fetch('/api/omnichannel/connections/verify-all', {
+      // 1) Verify all Omnichannel accounts via unified backend probe
+      const omniPromise = fetch('/api/omnichannel/connections/verify-all', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const data = await res.json().catch(() => null);
-      if (res.ok && data?.success && Array.isArray(data.connections)) {
-        setConnections(data.connections);
-      }
+        headers: authHeaders,
+      })
+        .then(async (res) => {
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.success) {
+            if (Array.isArray(data.connections)) setConnections(data.connections);
+            if (Array.isArray(data.items)) {
+              for (const item of data.items) {
+                reportItems.push({
+                  uid: `oc:${item.id}`,
+                  platform: item.platform,
+                  sourceKind: 'omnichannel',
+                  label: item.label || item.id,
+                  state: (item.state || (item.ok ? 'connected' : 'error')) as PlatformConnectionState,
+                  ok: Boolean(item.ok),
+                  verifiedLive: Boolean(item.verifiedLive),
+                  latencyMs: typeof item.latencyMs === 'number' ? item.latencyMs : undefined,
+                  httpStatus: typeof item.httpStatus === 'number' ? item.httpStatus : undefined,
+                  detail: String(item.detail || ''),
+                  checkedAt: item.checkedAt || nowIso,
+                });
+              }
+            }
+          }
+        })
+        .catch(() => {});
+
+      // 2) Verify all Telegram Bot API slots with real getMe checks
+      const allowedTelegram = canUseIntegrationPlatform(currentUser, 'telegram');
+      const botPromises = allowedTelegram
+        ? botSlots.map(async (b) => {
+            if (!b.enabled) {
+              reportItems.push({
+                uid: `bot:${b.id}`,
+                platform: 'telegram',
+                sourceKind: 'telegram_bot',
+                label: b.label,
+                state: 'inactive',
+                ok: false,
+                verifiedLive: false,
+                detail: 'Bot slot is manually disabled.',
+                checkedAt: nowIso,
+              });
+              return;
+            }
+            const t0 = Date.now();
+            try {
+              const res = await fetch(`/api/api-pool/${encodeURIComponent(b.id)}/verify`, {
+                method: 'POST',
+                headers: authHeaders,
+              });
+              const data = await res.json().catch(() => null);
+              const state: PlatformConnectionState = res.ok && data?.success
+                ? ((data.state as PlatformConnectionState) || 'connected')
+                : ((data?.state as PlatformConnectionState) || 'disconnected');
+              reportItems.push({
+                uid: `bot:${b.id}`,
+                platform: 'telegram',
+                sourceKind: 'telegram_bot',
+                label: b.label,
+                state,
+                ok: Boolean(res.ok && data?.success),
+                verifiedLive: Boolean(res.ok && data?.success),
+                latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : Date.now() - t0,
+                httpStatus: typeof data?.httpStatus === 'number' ? data.httpStatus : undefined,
+                detail: data?.message || data?.error || (res.ok ? 'Bot verified.' : 'Bot verification failed.'),
+                checkedAt: data?.checkedAt || nowIso,
+              });
+            } catch (err: any) {
+              reportItems.push({
+                uid: `bot:${b.id}`,
+                platform: 'telegram',
+                sourceKind: 'telegram_bot',
+                label: b.label,
+                state: 'disconnected',
+                ok: false,
+                verifiedLive: false,
+                latencyMs: Date.now() - t0,
+                detail: err?.message || 'Could not reach Telegram Bot API.',
+                checkedAt: nowIso,
+              });
+            }
+          })
+        : [];
+
+      // 3) Verify all Telegram Userbot MTProto sessions
+      const ubPromises = allowedTelegram
+        ? userbotSessions.map(async (s) => {
+            const t0 = Date.now();
+            try {
+              const res = await fetch(`/api/userbots/${encodeURIComponent(s.id)}/spambot-check`, {
+                method: 'POST',
+                headers: authHeaders,
+              });
+              const data = await res.json().catch(() => null);
+              const updatedUb: UserbotSession | undefined = data?.userbot || data?.session;
+              if (updatedUb) onUpsertUserbot(updatedUb);
+              const h = updatedUb?.healthStatus || s.healthStatus;
+              const isHealthy = Boolean(
+                data?.liveChecked && updatedUb?.isConnected && h === 'active' && updatedUb?.spambotStatus !== 'limited' && updatedUb?.spambotStatus !== 'banned'
+              );
+              const state: PlatformConnectionState = isHealthy
+                ? 'connected'
+                : h === 'flood_wait' || h === 'flagged_spambot' || updatedUb?.spambotStatus === 'limited'
+                ? 'rate_limited'
+                : 'disconnected';
+              reportItems.push({
+                uid: `ub:${s.id}`,
+                platform: 'telegram',
+                sourceKind: 'telegram_userbot',
+                label: s.label || s.phone,
+                state,
+                ok: isHealthy,
+                verifiedLive: Boolean(data?.liveChecked),
+                latencyMs: Date.now() - t0,
+                detail:
+                  data?.detail ||
+                  updatedUb?.spambotMessage ||
+                  data?.error ||
+                  (isHealthy ? 'Live MTProto session healthy.' : 'MTProto session unreachable.'),
+                checkedAt: updatedUb?.lastSpambotCheckAt || nowIso,
+              });
+            } catch (err: any) {
+              reportItems.push({
+                uid: `ub:${s.id}`,
+                platform: 'telegram',
+                sourceKind: 'telegram_userbot',
+                label: s.label || s.phone,
+                state: 'disconnected',
+                ok: false,
+                verifiedLive: false,
+                latencyMs: Date.now() - t0,
+                detail: err?.message || 'Userbot verification failed.',
+                checkedAt: nowIso,
+              });
+            }
+          })
+        : [];
+
+      // 4) Verify all Telethon StringSession accounts
+      const tlPromises = allowedTelegram
+        ? telethonSessions.map(async (ts) => {
+            const t0 = Date.now();
+            try {
+              const res = await fetch(`/api/telethon/sessions/${encodeURIComponent(ts.id)}/verify`, {
+                method: 'POST',
+                headers: authHeaders,
+              });
+              const data = await res.json().catch(() => null);
+              const ok = Boolean(res.ok && data?.success);
+              reportItems.push({
+                uid: `tl:${ts.id}`,
+                platform: 'telegram',
+                sourceKind: 'telethon',
+                label: ts.label || ts.phone || ts.id,
+                state: ok ? 'connected' : 'disconnected',
+                ok,
+                verifiedLive: ok,
+                latencyMs: typeof data?.latencyMs === 'number' ? data.latencyMs : Date.now() - t0,
+                detail: ok
+                  ? `Telethon session verified${data?.account?.username ? ` (@${data.account.username})` : ''}.`
+                  : data?.error || 'Telethon session verification failed.',
+                checkedAt: nowIso,
+              });
+            } catch (err: any) {
+              reportItems.push({
+                uid: `tl:${ts.id}`,
+                platform: 'telegram',
+                sourceKind: 'telethon',
+                label: ts.label || ts.phone || ts.id,
+                state: 'disconnected',
+                ok: false,
+                verifiedLive: false,
+                latencyMs: Date.now() - t0,
+                detail: err?.message || 'Telethon verification failed.',
+                checkedAt: nowIso,
+              });
+            }
+          })
+        : [];
+
+      await Promise.all([omniPromise, ...botPromises, ...ubPromises, ...tlPromises]);
       await fetchAllIntegrations();
-      const verifiedList: OmnichannelConnection[] = Array.isArray(data?.connections) ? data.connections : [];
-      const activeCount = verifiedList.filter((c) => c.status === 'active' && c.lastTestOk !== false).length;
-      const issueCount = verifiedList.filter((c) => c.status === 'inactive' || c.lastTestOk === false || Boolean(c.lastError)).length;
+
+      const summary = {
+        total: reportItems.length,
+        connected: reportItems.filter((i) => i.state === 'connected').length,
+        sandbox: reportItems.filter((i) => i.state === 'sandbox').length,
+        unverified: reportItems.filter((i) => i.state === 'unverified').length,
+        rateLimited: reportItems.filter((i) => i.state === 'rate_limited').length,
+        disconnected: reportItems.filter((i) => i.state === 'disconnected').length,
+        error: reportItems.filter((i) => i.state === 'error').length,
+        inactive: reportItems.filter((i) => i.state === 'inactive').length,
+        checkedAt: nowIso,
+      };
+      setLastVerificationReport({ summary, items: reportItems });
+      setShowReportDetails(true);
+
+      const failCount = summary.disconnected + summary.error + summary.rateLimited;
+      const warnCount = summary.unverified + summary.sandbox;
+      const bannerType: 'success' | 'warning' | 'error' =
+        failCount > 0 && summary.connected === 0
+          ? 'error'
+          : failCount > 0 || warnCount > 0
+          ? 'warning'
+          : 'success';
+
       setStatusBanner({
-        type: issueCount > 0 && activeCount === 0 ? 'error' : 'success',
-        text: `Live status verification complete: ${activeCount} healthy, ${issueCount} inactive/issue across ${verifiedList.length} Telepluse account(s).`,
+        type: bannerType,
+        text: `Status Report (${summary.total} account(s)): ${summary.connected} verified live, ${summary.unverified} unverified, ${summary.sandbox} sandbox, ${summary.rateLimited} rate limited, ${summary.disconnected + summary.error} disconnected/error, ${summary.inactive} inactive.`,
       });
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err?.message || 'Live status verification failed.' });
@@ -1302,23 +1545,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
   };
 
-  // Build Unified Account Rows across ALL 8 platforms with accurate live status
+  // Build Unified Account Rows across ALL platforms with truthful live status
   const unifiedRows = useMemo<UnifiedAccountRow[]>(() => {
     const rows: UnifiedAccountRow[] = [];
 
     for (const s of userbotSessions) {
-      const active =
+      const connectedHealthy =
         (s.isConnected || Boolean(s.isLiveTelegramClient)) &&
         s.healthStatus === 'active' &&
         s.spambotStatus !== 'banned' &&
         s.spambotStatus !== 'limited';
-      const statusText = active
-        ? 'Active'
+      const state: PlatformConnectionState = connectedHealthy
+        ? 'connected'
         : s.healthStatus === 'flood_wait' || s.healthStatus === 'flagged_spambot' || s.spambotStatus === 'limited'
-        ? 'Rate Limited'
-        : s.healthStatus === 'user_deactivated' || s.healthStatus === 'auth_key_unregistered' || s.spambotStatus === 'banned'
-        ? 'Disconnected'
-        : 'Inactive';
+        ? 'rate_limited'
+        : 'disconnected';
+      const statusText =
+        state === 'connected'
+          ? 'Connected (Live)'
+          : state === 'rate_limited'
+          ? 'Rate Limited'
+          : 'Disconnected';
       rows.push({
         uid: `ub:${s.id}`,
         sourceKind: 'telegram_userbot',
@@ -1327,22 +1574,61 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         label: s.label || s.phone,
         identifier: s.account?.username ? `@${s.account.username} · ${s.phone}` : s.phone,
         modeOrType: 'Telegram Userbot (MTProto)',
-        isActive: active,
+        state,
+        isActive: state === 'connected',
         statusText,
-        detailText: s.spambotMessage || (active ? 'MTProto live session healthy' : 'Needs reconnect / recovery'),
+        detailText: s.spambotMessage || (connectedHealthy ? 'MTProto live session verified' : 'Socket disconnected — click Reconnect'),
         lastCheckedAt: s.lastSpambotCheckAt,
         statsText: `${s.messagesSentToday}/${s.dailyLimit} today`,
         userbotSession: s,
       });
     }
 
+    for (const ts of telethonSessions) {
+      const ok = Boolean(ts.isConnected && !ts.lastError);
+      const state: PlatformConnectionState = ok ? 'connected' : 'disconnected';
+      const ident = ts.account?.username
+        ? `@${ts.account.username}${ts.phone ? ` · ${ts.phone}` : ''}`
+        : ts.phone || `API #${ts.apiId || '—'}`;
+      rows.push({
+        uid: `tl:${ts.id}`,
+        sourceKind: 'telethon',
+        rawId: ts.id,
+        platform: 'telegram',
+        label: ts.label || ts.phone || 'Telethon Session',
+        identifier: ident,
+        modeOrType: `Telethon StringSession${ts.dcId ? ` (DC${ts.dcId})` : ''}`,
+        state,
+        isActive: ok,
+        statusText: ok ? 'Connected (Live)' : 'Disconnected',
+        detailText: ts.lastError || (ok ? 'Telethon MTProto StringSession verified' : 'Session not verified — click Reconnect'),
+        lastCheckedAt: ts.lastVerifiedAt,
+        statsText: ts.dcId ? `DC${ts.dcId}` : 'MTProto',
+        telethonSession: ts,
+      });
+    }
+
     for (const b of botSlots) {
-      const active = b.enabled && b.status === 'active' && !b.lastError;
-      const statusText = active
-        ? 'Active'
+      const isDisabled = !b.enabled;
+      const state: PlatformConnectionState = isDisabled
+        ? 'inactive'
+        : b.status === 'rate_limited'
+        ? 'rate_limited'
         : b.lastError || b.status === 'error'
-        ? 'Error'
-        : 'Inactive';
+        ? 'disconnected'
+        : b.lastVerifiedAt && b.status === 'active'
+        ? 'connected'
+        : 'unverified';
+      const statusText =
+        state === 'connected'
+          ? 'Connected (Live)'
+          : state === 'unverified'
+          ? 'Unverified'
+          : state === 'rate_limited'
+          ? 'Rate Limited'
+          : state === 'disconnected'
+          ? 'Disconnected'
+          : 'Inactive';
       rows.push({
         uid: `bot:${b.id}`,
         sourceKind: 'telegram_bot',
@@ -1351,9 +1637,16 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         label: b.label,
         identifier: b.botUsername ? `@${b.botUsername}` : 'Bot API Slot',
         modeOrType: 'Telegram Bot API',
-        isActive: active,
+        state,
+        isActive: state === 'connected',
         statusText,
-        detailText: b.lastError || (active ? 'Bot API ready for broadcast & live replies' : 'Disabled or requires reconnect'),
+        detailText:
+          b.lastError ||
+          (state === 'connected'
+            ? 'Telegram getMe verified & ready'
+            : state === 'unverified'
+            ? 'Token saved — click Check Status to verify live'
+            : 'Disabled — click Reconnect to enable & verify'),
         lastCheckedAt: b.lastVerifiedAt,
         statsText: `${b.sentCount}/${b.dailyLimit} sent`,
         botSlot: b,
@@ -1361,27 +1654,50 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     }
 
     for (const c of connections) {
+      const isDirect = isEmailLoginPlatform(c.platform) || c.deliveryMode === 'direct_login';
+      const hasBridgeOrToken = Boolean(
+        c.credentials.webhookUrl ||
+          c.credentials.endpointUrl ||
+          c.credentials.accessToken ||
+          c.credentials.pageAccessToken
+      );
       const errLower = (c.lastError || '').toLowerCase();
       const hasError = c.lastTestOk === false || Boolean(c.lastError);
-      const isManuallyInactive = c.status === 'inactive';
-      const active = c.status === 'active' && !hasError;
 
-      let statusText = 'Active';
-      if (isManuallyInactive) {
-        statusText = 'Inactive';
+      let state: PlatformConnectionState;
+      if (c.status === 'inactive') {
+        state = 'inactive';
+      } else if (c.lastState) {
+        state = c.lastState;
       } else if (hasError) {
-        if (/rate.?limit|429|flood|quota/.test(errLower)) {
-          statusText = 'Rate Limited';
-        } else if (/disconnect|expired|invalid|unauthorized|401|403|token|cookie|sid/.test(errLower)) {
-          statusText = 'Disconnected';
-        } else {
-          statusText = 'Error';
-        }
+        if (/rate.?limit|429|flood|quota/.test(errLower)) state = 'rate_limited';
+        else if (/disconnect|expired|invalid|unauthorized|401|403|token|cookie|sid/.test(errLower)) state = 'disconnected';
+        else state = 'error';
       } else if (c.deliveryMode === 'sandbox_test') {
-        statusText = 'Active (Sandbox)';
+        state = 'sandbox';
+      } else if ((isDirect || c.platform === 'google_voice' || c.platform === 'tiktok' || c.platform === 'snapchat') && !hasBridgeOrToken) {
+        state = 'unverified';
+      } else if (c.lastTestOk === true) {
+        state = 'connected';
+      } else {
+        state = 'unverified';
       }
 
-      const isDirect = isEmailLoginPlatform(c.platform) || c.deliveryMode === 'direct_login';
+      const statusText =
+        state === 'connected'
+          ? 'Connected (Live)'
+          : state === 'sandbox'
+          ? 'Sandbox'
+          : state === 'unverified'
+          ? 'Unverified'
+          : state === 'rate_limited'
+          ? 'Rate Limited'
+          : state === 'disconnected'
+          ? 'Disconnected'
+          : state === 'error'
+          ? 'Error'
+          : 'Inactive';
+
       const idHint =
         c.credentials.email ||
         c.credentials.phoneNumberId ||
@@ -1390,6 +1706,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         c.credentials.senderName ||
         c.credentials.username ||
         c.deliveryMode.replace(/_/g, ' ');
+      const perfSuffix = [
+        typeof c.lastHttpStatus === 'number' ? `HTTP ${c.lastHttpStatus}` : '',
+        typeof c.lastLatencyMs === 'number' && c.lastLatencyMs > 0 ? `${c.lastLatencyMs}ms` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
       rows.push({
         uid: `oc:${c.id}`,
         sourceKind: 'omnichannel',
@@ -1397,32 +1720,34 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         platform: c.platform,
         label: c.label,
         identifier: String(idHint || 'Configured'),
-        modeOrType: isDirect
+        modeOrType: isDirect && !hasBridgeOrToken
           ? 'Email & Password'
           : c.deliveryMode === 'live_api'
           ? 'Live API'
           : c.deliveryMode === 'custom_webhook'
           ? 'Custom Bridge'
-          : 'Sandbox (No Real SMS)',
-        isActive: active,
+          : 'Sandbox (Simulated)',
+        state,
+        isActive: state === 'connected',
         statusText,
         detailText: c.lastError
-          ? `Issue: ${c.lastError}`
-          : isDirect
-          ? 'Direct Email & Password session ready'
-          : c.deliveryMode === 'sandbox_test'
-          ? 'Sandbox Test Mode — simulates locally only (no real SMS sent)'
-          : c.lastTestOk
-          ? 'Live connection check passed'
-          : 'Ready',
+          ? `${c.lastError}${perfSuffix ? ` (${perfSuffix})` : ''}`
+          : state === 'sandbox'
+          ? 'Sandbox Test Mode — simulates locally only (no real delivery)'
+          : state === 'unverified'
+          ? 'Credentials saved — NOT live-verified (add API Token/Bridge URL or run Check Status)'
+          : state === 'connected'
+          ? `Live connection verified${perfSuffix ? ` (${perfSuffix})` : ''}`
+          : 'Manually disabled',
         lastCheckedAt: c.lastTestedAt,
+        latencyMs: c.lastLatencyMs,
         statsText: `${c.sentToday}/${c.dailyLimit} today`,
         omnichannelConn: c,
       });
     }
 
     return rows.filter((row) => canUseIntegrationPlatform(currentUser, row.platform));
-  }, [userbotSessions, botSlots, connections, currentUser]);
+  }, [userbotSessions, telethonSessions, botSlots, connections, currentUser]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1435,6 +1760,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         row.label.toLowerCase().includes(q) ||
         row.identifier.toLowerCase().includes(q) ||
         row.modeOrType.toLowerCase().includes(q) ||
+        row.statusText.toLowerCase().includes(q) ||
         getPlatformMeta(row.platform).name.toLowerCase().includes(q)
       );
     });
@@ -1443,14 +1769,16 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const selectedSet = useMemo(() => new Set(selectedRowUids), [selectedRowUids]);
 
   const platformCounts = useMemo(() => {
-    const counts: Record<string, { total: number; active: number }> = {};
+    const counts: Record<string, { total: number; active: number; unverified: number; issues: number }> = {};
     for (const p of visiblePlatformCards) {
-      counts[p.id] = { total: 0, active: 0 };
+      counts[p.id] = { total: 0, active: 0, unverified: 0, issues: 0 };
     }
     for (const row of unifiedRows) {
-      if (!counts[row.platform]) counts[row.platform] = { total: 0, active: 0 };
+      if (!counts[row.platform]) counts[row.platform] = { total: 0, active: 0, unverified: 0, issues: 0 };
       counts[row.platform].total += 1;
-      if (row.isActive) counts[row.platform].active += 1;
+      if (row.state === 'connected') counts[row.platform].active += 1;
+      else if (row.state === 'unverified' || row.state === 'sandbox') counts[row.platform].unverified += 1;
+      else counts[row.platform].issues += 1;
     }
     return counts;
   }, [unifiedRows, visiblePlatformCards]);
@@ -1459,6 +1787,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const handleCheckRowStatus = async (row: UnifiedAccountRow) => {
     setBusyRowUid(row.uid);
     setStatusBanner(null);
+    const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
     try {
       if (row.sourceKind === 'omnichannel' && authToken) {
         const res = await fetch(`/api/omnichannel/connections/${encodeURIComponent(row.rawId)}/test`, {
@@ -1467,31 +1796,47 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         });
         const data = await res.json().catch(() => null);
         await fetchAllIntegrations();
+        const st: PlatformConnectionState = data?.state || (data?.success ? 'connected' : 'error');
         setStatusBanner({
-          type: data?.success ? 'success' : 'error',
-          text: data?.detail || (data?.success ? `${row.label}: Healthy & Active` : `${row.label}: Verification failed.`),
+          type: st === 'connected' ? 'success' : st === 'unverified' || st === 'sandbox' ? 'warning' : 'error',
+          text: `${row.label} [${st.replace('_', ' ').toUpperCase()}]: ${data?.detail || (data?.success ? 'Healthy & Live' : 'Verification failed.')}`,
         });
       } else if (row.sourceKind === 'telegram_bot') {
         const res = await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}/verify`, {
           method: 'POST',
+          headers,
         });
         const data = await res.json().catch(() => null);
         await fetchAllIntegrations();
         setStatusBanner({
-          type: data?.success ? 'success' : 'error',
+          type: res.ok && data?.success ? 'success' : 'error',
           text: data?.message || data?.error || `Checked status for ${row.label}.`,
         });
       } else if (row.sourceKind === 'telegram_userbot') {
         const res = await fetch(`/api/userbots/${encodeURIComponent(row.rawId)}/spambot-check`, {
           method: 'POST',
+          headers,
         });
         const data = await res.json().catch(() => null);
-        if (data?.session) onUpsertUserbot(data.session);
+        const updatedUb: UserbotSession | undefined = data?.userbot || data?.session;
+        if (updatedUb) onUpsertUserbot(updatedUb);
+        const isLiveOk = Boolean(data?.liveChecked && updatedUb?.isConnected && updatedUb?.healthStatus === 'active');
         setStatusBanner({
-          type: data?.session?.healthStatus === 'active' ? 'success' : 'error',
-          text:
-            data?.session?.spambotMessage ||
-            `${row.label}: ${data?.session?.healthStatus || 'Checked'}`,
+          type: isLiveOk ? 'success' : updatedUb?.healthStatus === 'flood_wait' || updatedUb?.healthStatus === 'flagged_spambot' ? 'warning' : 'error',
+          text: `${row.label}: ${data?.detail || updatedUb?.spambotMessage || data?.error || updatedUb?.healthStatus || 'Checked'}`,
+        });
+      } else if (row.sourceKind === 'telethon') {
+        const res = await fetch(`/api/telethon/sessions/${encodeURIComponent(row.rawId)}/verify`, {
+          method: 'POST',
+          headers,
+        });
+        const data = await res.json().catch(() => null);
+        await fetchAllIntegrations();
+        setStatusBanner({
+          type: res.ok && data?.success ? 'success' : 'error',
+          text: res.ok && data?.success
+            ? `${row.label}: Telethon session verified${data?.latencyMs ? ` (${data.latencyMs}ms)` : ''}.`
+            : `${row.label}: ${data?.error || 'Telethon session verification failed.'}`,
         });
       }
     } catch (err: any) {
@@ -1505,43 +1850,71 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     if (!isTeamManager) return;
     setBusyRowUid(row.uid);
     setStatusBanner(null);
+    const authHeaders: Record<string, string> = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     try {
       if (row.sourceKind === 'omnichannel' && authToken) {
         const res = await fetch(`/api/omnichannel/connections/${encodeURIComponent(row.rawId)}/reconnect`, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${authToken}` },
+          headers: authHeaders,
         });
         const data = await res.json().catch(() => null);
         await fetchAllIntegrations();
+        const st: PlatformConnectionState = data?.state || (data?.success ? 'connected' : 'error');
         setStatusBanner({
-          type: data?.success ? 'success' : 'error',
-          text: data?.detail
-            ? `${row.label} reconnect: ${data.detail}`
-            : data?.error || `Failed to reconnect ${row.label}.`,
+          type: st === 'connected' ? 'success' : st === 'unverified' || st === 'sandbox' ? 'warning' : 'error',
+          text: `${row.label} reconnect [${st.replace('_', ' ').toUpperCase()}]: ${data?.detail || data?.error || (data?.success ? 'Connected.' : 'Failed to reconnect.')}`,
         });
       } else if (row.sourceKind === 'telegram_bot') {
-        const res = await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}/toggle`, {
+        // First enable slot, then verify live against Telegram getMe so reconnect never fakes success
+        const toggleRes = await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}/toggle`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
           body: JSON.stringify({ enabled: true, resetErrors: true }),
         });
-        const data = await res.json().catch(() => null);
+        if (!toggleRes.ok) {
+          const td = await toggleRes.json().catch(() => null);
+          await fetchAllIntegrations();
+          setStatusBanner({ type: 'error', text: td?.error || `Failed to enable Telegram Bot "${row.label}".` });
+          return;
+        }
+        const verifyRes = await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}/verify`, {
+          method: 'POST',
+          headers: authHeaders,
+        });
+        const verifyData = await verifyRes.json().catch(() => null);
         await fetchAllIntegrations();
         setStatusBanner({
-          type: res.ok && data?.success ? 'success' : 'error',
-          text: res.ok ? `Reconnected Telegram Bot "${row.label}".` : data?.error || 'Failed to reconnect bot.',
+          type: verifyRes.ok && verifyData?.success ? 'success' : 'error',
+          text: verifyRes.ok && verifyData?.success
+            ? `Reconnected & verified ${verifyData.message || row.label}`
+            : `Reconnect failed for "${row.label}": ${verifyData?.error || 'Telegram Bot token verification failed.'}`,
         });
       } else if (row.sourceKind === 'telegram_userbot') {
         const res = await fetch(`/api/userbots/${encodeURIComponent(row.rawId)}/recover`, {
           method: 'POST',
+          headers: authHeaders,
         });
         const data = await res.json().catch(() => null);
-        if (data?.session) onUpsertUserbot(data.session);
+        const updatedUb: UserbotSession | undefined = data?.userbot || data?.session;
+        if (updatedUb) onUpsertUserbot(updatedUb);
         setStatusBanner({
           type: res.ok && data?.success ? 'success' : 'error',
-          text: res.ok
-            ? `Reconnected Telegram Userbot "${row.label}".`
-            : data?.error || 'Could not reconnect Userbot session.',
+          text: res.ok && data?.success
+            ? `Reconnected & verified Telegram Userbot "${row.label}".`
+            : data?.error || 'Could not reconnect Userbot MTProto socket.',
+        });
+      } else if (row.sourceKind === 'telethon') {
+        const res = await fetch(`/api/telethon/sessions/${encodeURIComponent(row.rawId)}/verify`, {
+          method: 'POST',
+          headers: authHeaders,
+        });
+        const data = await res.json().catch(() => null);
+        await fetchAllIntegrations();
+        setStatusBanner({
+          type: res.ok && data?.success ? 'success' : 'error',
+          text: res.ok && data?.success
+            ? `Reconnected & verified Telethon session "${row.label}"${data?.latencyMs ? ` (${data.latencyMs}ms)` : ''}.`
+            : `Reconnect failed for Telethon "${row.label}": ${data?.error || 'Verification failed.'}`,
         });
       }
     } catch (err: any) {
@@ -1573,12 +1946,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       setBotTokenInput(row.botSlot.botToken || '');
       setBotDailyLimit(row.botSlot.dailyLimit || 50000);
       window.scrollTo({ top: 0, behavior: 'smooth' });
-    } else if (row.sourceKind === 'telegram_userbot') {
+    } else if (row.sourceKind === 'telegram_userbot' || row.sourceKind === 'telethon') {
       setSelectedPlatform('telegram');
       setTelegramSubMode('userbot');
       setStatusBanner({
-        type: 'success',
-        text: `Use the Telegram Userbot panel above to edit, re-authenticate, or inspect "${row.label}".`,
+        type: 'warning',
+        text: `Use the Telegram panel above to edit, re-authenticate, or inspect "${row.label}".`,
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -1587,6 +1960,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const handleDeleteRow = async (row: UnifiedAccountRow) => {
     if (!isTeamManager) return;
     setBusyRowUid(row.uid);
+    const authHeaders = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
     try {
       if (row.sourceKind === 'omnichannel' && authToken) {
         await fetch(`/api/omnichannel/connections/${encodeURIComponent(row.rawId)}`, {
@@ -1597,15 +1971,21 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       } else if (row.sourceKind === 'telegram_bot') {
         await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}`, {
           method: 'DELETE',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          headers: authHeaders,
         });
         await fetchAllIntegrations();
       } else if (row.sourceKind === 'telegram_userbot') {
         await fetch(`/api/userbots/${encodeURIComponent(row.rawId)}`, {
           method: 'DELETE',
-          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          headers: authHeaders,
         }).catch(() => {});
         onDeleteUserbot(row.rawId);
+      } else if (row.sourceKind === 'telethon') {
+        await fetch(`/api/telethon/sessions/${encodeURIComponent(row.rawId)}`, {
+          method: 'DELETE',
+          headers: authHeaders,
+        });
+        await fetchAllIntegrations();
       }
       setSelectedRowUids((prev) => prev.filter((id) => id !== row.uid));
       setStatusBanner({ type: 'success', text: `Removed account "${row.label}".` });
@@ -1619,56 +1999,112 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     if (!isTeamManager || selectedRowUids.length === 0) return;
     setBulkBusy(true);
     setStatusBanner(null);
+    const authHeaders: Record<string, string> = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+    let succeeded = 0;
+    let failed = 0;
     try {
       const selectedRows = unifiedRows.filter((r) => selectedSet.has(r.uid));
       const omniIds = selectedRows.filter((r) => r.sourceKind === 'omnichannel').map((r) => r.rawId);
       const botRows = selectedRows.filter((r) => r.sourceKind === 'telegram_bot');
       const ubRows = selectedRows.filter((r) => r.sourceKind === 'telegram_userbot');
+      const tlRows = selectedRows.filter((r) => r.sourceKind === 'telethon');
 
       if (omniIds.length > 0 && authToken) {
-        await fetch('/api/omnichannel/connections/bulk-action', {
+        const bulkRes = await fetch('/api/omnichannel/connections/bulk-action', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
+            ...authHeaders,
           },
           body: JSON.stringify({ ids: omniIds, action }),
         });
+        const bulkData = await bulkRes.json().catch(() => null);
+        if (action === 'activate') {
+          succeeded += Number(bulkData?.activated || 0);
+          failed += Number(bulkData?.failed || 0);
+        } else {
+          succeeded += Number(bulkData?.affected || (bulkRes.ok ? omniIds.length : 0));
+          if (!bulkRes.ok) failed += omniIds.length;
+        }
       }
 
       for (const br of botRows) {
         if (action === 'delete') {
-          await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}`, { method: 'DELETE' });
-        } else {
-          await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}/toggle`, {
+          const r = await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}`, { method: 'DELETE', headers: authHeaders });
+          if (r.ok) succeeded += 1;
+          else failed += 1;
+        } else if (action === 'deactivate') {
+          const r = await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}/toggle`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              enabled: action === 'activate',
-              resetErrors: action === 'activate',
-            }),
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({ enabled: false }),
           });
+          if (r.ok) succeeded += 1;
+          else failed += 1;
+        } else {
+          const tRes = await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}/toggle`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({ enabled: true, resetErrors: true }),
+          });
+          if (!tRes.ok) {
+            failed += 1;
+            continue;
+          }
+          const vRes = await fetch(`/api/api-pool/${encodeURIComponent(br.rawId)}/verify`, {
+            method: 'POST',
+            headers: authHeaders,
+          });
+          if (vRes.ok) succeeded += 1;
+          else failed += 1;
         }
       }
 
       for (const ur of ubRows) {
         if (action === 'delete') {
-          await fetch(`/api/userbots/${encodeURIComponent(ur.rawId)}`, { method: 'DELETE' }).catch(() => {});
+          const r = await fetch(`/api/userbots/${encodeURIComponent(ur.rawId)}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          }).catch(() => null);
           onDeleteUserbot(ur.rawId);
+          if (r?.ok) succeeded += 1;
+          else failed += 1;
         } else if (action === 'activate') {
           const r = await fetch(`/api/userbots/${encodeURIComponent(ur.rawId)}/recover`, {
             method: 'POST',
+            headers: authHeaders,
           }).catch(() => null);
           const d = r ? await r.json().catch(() => null) : null;
-          if (d?.session) onUpsertUserbot(d.session);
+          const updatedUb: UserbotSession | undefined = d?.userbot || d?.session;
+          if (updatedUb) onUpsertUserbot(updatedUb);
+          if (r?.ok && d?.success) succeeded += 1;
+          else failed += 1;
+        }
+      }
+
+      for (const tr of tlRows) {
+        if (action === 'delete') {
+          const r = await fetch(`/api/telethon/sessions/${encodeURIComponent(tr.rawId)}`, {
+            method: 'DELETE',
+            headers: authHeaders,
+          }).catch(() => null);
+          if (r?.ok) succeeded += 1;
+          else failed += 1;
+        } else if (action === 'activate') {
+          const r = await fetch(`/api/telethon/sessions/${encodeURIComponent(tr.rawId)}/verify`, {
+            method: 'POST',
+            headers: authHeaders,
+          }).catch(() => null);
+          if (r?.ok) succeeded += 1;
+          else failed += 1;
         }
       }
 
       await fetchAllIntegrations();
       if (action === 'delete') setSelectedRowUids([]);
       setStatusBanner({
-        type: 'success',
-        text: `Applied "${action}" to ${selectedRows.length} selected account(s).`,
+        type: failed > 0 && succeeded === 0 ? 'error' : failed > 0 ? 'warning' : 'success',
+        text: `Applied "${action}" across ${selectedRows.length} account(s): ${succeeded} succeeded, ${failed} failed verification.`,
       });
     } catch (err: any) {
       setStatusBanner({ type: 'error', text: err?.message || 'Bulk action failed.' });
@@ -1894,9 +2330,23 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                           )}
                           <span
                             className={`w-2.5 h-2.5 rounded-full ${
-                              stat.active > 0 ? 'bg-emerald-500' : 'bg-red-500/80'
+                              stat.active > 0
+                                ? 'bg-emerald-500'
+                                : stat.issues > 0
+                                ? 'bg-red-500/80'
+                                : stat.unverified > 0
+                                ? 'bg-amber-400'
+                                : 'bg-neutral-400/70'
                             }`}
-                            title={stat.active > 0 ? 'Has active account' : 'No active accounts'}
+                            title={
+                              stat.active > 0
+                                ? `${stat.active} verified live account(s)`
+                                : stat.issues > 0
+                                ? `${stat.issues} disconnected/error account(s)`
+                                : stat.unverified > 0
+                                ? `${stat.unverified} unverified/sandbox account(s)`
+                                : 'No connected accounts'
+                            }
                           />
                         </div>
                       </div>
@@ -1904,7 +2354,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                         {p.name}
                       </div>
                       <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 tabular-nums">
-                        {stat.active} active · {stat.total} total
+                        {stat.active} live · {stat.total} total
+                        {stat.issues > 0 ? (
+                          <span className="text-red-500 ml-1">· {stat.issues} err</span>
+                        ) : stat.unverified > 0 ? (
+                          <span className="text-amber-500 ml-1">· {stat.unverified} unv</span>
+                        ) : null}
                       </div>
                     </button>
                   );
@@ -1916,6 +2371,8 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium ${
                     statusBanner.type === 'success'
                       ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                      : statusBanner.type === 'warning'
+                      ? 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-300'
                       : 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
                   }`}
                 >
@@ -1930,10 +2387,130 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setStatusBanner(null)}
-                    className="text-[11px] opacity-75 hover:opacity-100"
+                    className="text-[11px] opacity-75 hover:opacity-100 shrink-0"
                   >
                     Dismiss
                   </button>
+                </div>
+              )}
+
+              {lastVerificationReport && (
+                <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Activity className="w-4 h-4 text-sky-500" />
+                      <h3 className="text-xs font-bold text-neutral-900 dark:text-white">
+                        Connection Status Report
+                      </h3>
+                      <span className="text-[11px] text-neutral-500 tabular-nums">
+                        Checked {new Date(lastVerificationReport.summary.checkedAt).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowReportDetails((v) => !v)}
+                        className="text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+                      >
+                        {showReportDetails ? 'Hide Details' : 'Show Details'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setLastVerificationReport(null)}
+                        className="p-1 rounded hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500"
+                        title="Close Report"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-center">
+                    <div className="rounded-lg bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 px-2.5 py-2">
+                      <div className="text-sm font-bold text-neutral-900 dark:text-white tabular-nums">
+                        {lastVerificationReport.summary.total}
+                      </div>
+                      <div className="text-[10px] text-neutral-500">Total</div>
+                    </div>
+                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-2">
+                      <div className="text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                        {lastVerificationReport.summary.connected}
+                      </div>
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-400">Verified Live</div>
+                    </div>
+                    <div className="rounded-lg bg-sky-500/10 border border-sky-500/30 px-2.5 py-2">
+                      <div className="text-sm font-bold text-sky-700 dark:text-sky-300 tabular-nums">
+                        {lastVerificationReport.summary.unverified}
+                      </div>
+                      <div className="text-[10px] text-sky-700 dark:text-sky-400">Unverified</div>
+                    </div>
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-2">
+                      <div className="text-sm font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                        {lastVerificationReport.summary.sandbox}
+                      </div>
+                      <div className="text-[10px] text-amber-700 dark:text-amber-400">Sandbox</div>
+                    </div>
+                    <div className="rounded-lg bg-orange-500/10 border border-orange-500/30 px-2.5 py-2">
+                      <div className="text-sm font-bold text-orange-700 dark:text-orange-300 tabular-nums">
+                        {lastVerificationReport.summary.rateLimited}
+                      </div>
+                      <div className="text-[10px] text-orange-700 dark:text-orange-400">Rate Limited</div>
+                    </div>
+                    <div className="rounded-lg bg-red-500/10 border border-red-500/30 px-2.5 py-2">
+                      <div className="text-sm font-bold text-red-700 dark:text-red-300 tabular-nums">
+                        {lastVerificationReport.summary.disconnected + lastVerificationReport.summary.error}
+                      </div>
+                      <div className="text-[10px] text-red-700 dark:text-red-400">Disc. / Error</div>
+                    </div>
+                    <div className="rounded-lg bg-neutral-100 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 px-2.5 py-2">
+                      <div className="text-sm font-bold text-neutral-700 dark:text-neutral-300 tabular-nums">
+                        {lastVerificationReport.summary.inactive}
+                      </div>
+                      <div className="text-[10px] text-neutral-500">Inactive</div>
+                    </div>
+                  </div>
+
+                  {showReportDetails && lastVerificationReport.items.length > 0 && (
+                    <div className="max-h-60 overflow-y-auto rounded-xl border border-neutral-200 dark:border-neutral-800 divide-y divide-neutral-200 dark:divide-neutral-800">
+                      {lastVerificationReport.items.map((item) => (
+                        <div
+                          key={item.uid}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 text-[11px] bg-neutral-50/40 dark:bg-neutral-950/40"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <PlatformLogo platform={item.platform} size={15} />
+                            <span className="font-semibold text-neutral-900 dark:text-white truncate">
+                              {item.label}
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+                                item.state === 'connected'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : item.state === 'unverified'
+                                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                  : item.state === 'sandbox' || item.state === 'rate_limited'
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : item.state === 'inactive'
+                                  ? 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                                  : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                              }`}
+                            >
+                              {item.state.replace('_', ' ')}
+                            </span>
+                            {typeof item.latencyMs === 'number' && item.latencyMs > 0 && (
+                              <span className="text-neutral-400 tabular-nums shrink-0">{item.latencyMs}ms</span>
+                            )}
+                            {typeof item.httpStatus === 'number' && (
+                              <span className="text-neutral-400 tabular-nums shrink-0">HTTP {item.httpStatus}</span>
+                            )}
+                          </div>
+                          <div className="text-neutral-600 dark:text-neutral-400 sm:text-right truncate max-w-md" title={item.detail}>
+                            {item.detail}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3554,19 +4131,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full font-semibold ${
-                            row.isActive
+                            row.state === 'connected'
                               ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              : row.statusText === 'Rate Limited'
+                              : row.state === 'unverified'
+                              ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                              : row.state === 'sandbox' || row.state === 'rate_limited'
                               ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : row.state === 'inactive'
+                              ? 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
                               : 'bg-red-500/15 text-red-700 dark:text-red-300'
                           }`}
                         >
                           <span
                             className={`w-2 h-2 rounded-full ${
-                              row.isActive
+                              row.state === 'connected'
                                 ? 'bg-emerald-500'
-                                : row.statusText === 'Rate Limited'
+                                : row.state === 'unverified'
+                                ? 'bg-sky-500'
+                                : row.state === 'sandbox' || row.state === 'rate_limited'
                                 ? 'bg-amber-500'
+                                : row.state === 'inactive'
+                                ? 'bg-neutral-400'
                                 : 'bg-red-500'
                             }`}
                           />

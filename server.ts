@@ -4274,26 +4274,47 @@ app.post('/api/userbots/:id/spambot-check', requireTelegramIntegrationToken, asy
 
   // Honest pre-flight health check when session could not connect to live Telegram socket
   ub.lastSpambotCheckAt = new Date().toISOString();
+  ub.isConnected = false;
+  ub.isLiveTelegramClient = false;
   if (!isLikelyValidStringSession(ub.sessionString)) {
     ub.spambotStatus = 'unchecked';
     ub.healthStatus = 'auth_key_unregistered';
     ub.spambotMessage = 'Phone OTP or valid StringSession authentication is required before live @SpamBot checks.';
+    syncLinkedApiSlotState(ub, { status: 'error', lastError: ub.spambotMessage });
   } else if (ub.healthStatus === 'user_deactivated' || ub.healthStatus === 'auth_key_unregistered') {
     ub.spambotStatus = 'banned';
     ub.spambotMessage = `Session flagged (${ub.healthStatus}) — auto-excluded from campaigns.`;
+    syncLinkedApiSlotState(ub, { status: 'error', lastError: ub.spambotMessage });
+  } else if (ub.healthStatus === 'flood_wait') {
+    ub.spambotMessage = ub.spambotMessage || 'Session is currently in FloodWait cooldown and could not reach @SpamBot.';
+    syncLinkedApiSlotState(ub, { status: 'rate_limited', lastError: ub.spambotMessage });
   } else if (ub.healthStatus === 'flagged_spambot') {
     ub.spambotStatus = 'limited';
-    ub.spambotMessage = 'Unable to connect to live socket for @SpamBot query; session remains in cooldown.';
+    ub.spambotMessage = 'Unable to connect to live socket for @SpamBot query; session remains limited.';
+    syncLinkedApiSlotState(ub, { status: 'rate_limited', lastError: ub.spambotMessage });
   } else {
-    ub.spambotStatus = 'clean';
-    ub.healthStatus = 'active';
-    ub.spambotMessage = 'Saved StringSession & proxy verified (ready for @SpamBot live query on dispatch).';
+    const connectErr = lastUserbotConnectError.get(ub.id);
+    ub.healthStatus = 'disconnected';
+    ub.spambotStatus = 'unchecked';
+    ub.spambotMessage = connectErr
+      ? `Live MTProto socket unreachable (${connectErr}). Saved session could not be verified.`
+      : 'Unable to connect to live MTProto socket for @SpamBot verification. Reconnect or check proxy/network.';
+    syncLinkedApiSlotState(ub, { status: 'error', lastError: ub.spambotMessage });
   }
 
   saveMultiStore();
   const sanitized = sanitizeUserbotForClient(ub);
   broadcastEvent('userbot:updated', sanitized);
-  res.json({ success: true, userbot: sanitized, liveChecked: false });
+  res.json({
+    success: false,
+    userbot: sanitized,
+    liveChecked: false,
+    state:
+      ub.healthStatus === 'flood_wait' || ub.healthStatus === 'flagged_spambot'
+        ? 'rate_limited'
+        : 'disconnected',
+    detail: ub.spambotMessage,
+  });
 });
 
 app.post('/api/userbots/:id/recover', requireTelegramIntegrationToken, async (req: Request, res: Response) => {
@@ -5788,6 +5809,24 @@ app.post('/api/telethon/sign-in', requireTelegramIntegrationToken, async (req: R
     return res.status(400).json(result);
   }
   pendingTelethonOtps.delete(otpToken);
+  const autoSave = req.body?.autoSave !== false;
+  if (!autoSave) {
+    const inspectRes = await runTelethonBridge(
+      { action: 'inspect_session', sessionString: result.sessionString },
+      10000
+    ).catch(() => null);
+    return res.json({
+      success: true,
+      autoSaved: false,
+      sessionString: result.sessionString,
+      phone: result.account?.phone || pending.phone,
+      label: pending.label,
+      dcId: inspectRes?.dcId ?? result.dcId ?? result.account?.dcId ?? null,
+      serverAddress: inspectRes?.serverAddress || '',
+      port: inspectRes?.port || 443,
+      account: result.account,
+    });
+  }
   const now = new Date().toISOString();
   const id = `tl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const stored: TelethonStoredSession = {
@@ -5808,6 +5847,7 @@ app.post('/api/telethon/sign-in', requireTelegramIntegrationToken, async (req: R
   saveTelethonStore();
   res.json({
     success: true,
+    autoSaved: true,
     session: sanitizeTelethonSession(stored),
     restorePayload: stored,
   });
@@ -15270,91 +15310,201 @@ app.post('/api/api-pool/:id/verify', requireIntegrationManagerToken, async (req:
   }
 
   if (slot.type === 'sms_http') {
-    if (!slot.endpointUrl) return res.status(400).json({ success: false, error: 'SMS Gateway Endpoint URL is missing.' });
-    const urlCheck = validateExternalGatewayUrl(slot.endpointUrl);
+    if (!slot.endpointUrl) return res.status(400).json({ success: false, state: 'error', error: 'SMS Gateway Endpoint URL is missing.' });
+    const urlCheck = await validateExternalGatewayUrlAsync(slot.endpointUrl);
     if (!urlCheck.ok || !urlCheck.url) {
       slot.status = 'error';
       slot.lastError = urlCheck.error || 'Invalid Endpoint URL';
+      slot.lastVerifiedAt = new Date().toISOString();
       saveMultiStore();
-      return res.status(400).json({ success: false, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      return res.status(400).json({ success: false, state: 'error', error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
     }
-    slot.status = slot.enabled ? 'active' : 'disabled';
-    slot.lastError = undefined;
-    slot.lastVerifiedAt = new Date().toISOString();
-    saveMultiStore();
-    const sanitized = sanitizeApiSlotForClient(slot);
-    broadcastEvent('api_pool:updated', sanitized);
-    return res.json({
-      success: true,
-      message: `SMS Gateway endpoint configured (${urlCheck.url.hostname}). Use "Test SMS" to verify live delivery.`,
-      api: sanitized,
-    });
-  }
-
-  if (slot.type === 'bot_api') {
-    if (!slot.botToken) {
-      return res.status(400).json({ success: false, error: 'Bot token is empty.' });
-    }
-    try {
-      const tgRes = await fetch(`https://api.telegram.org/bot${slot.botToken}/getMe`, {
-        signal: AbortSignal.timeout(15000),
-      });
-      const data = await tgRes.json();
-      if (data.ok) {
-        slot.botUsername = data.result.username;
-        slot.status = slot.enabled ? 'active' : 'disabled';
-        slot.lastError = undefined;
-        slot.lastVerifiedAt = new Date().toISOString();
-        saveMultiStore();
-        const sanitized = sanitizeApiSlotForClient(slot);
-        broadcastEvent('api_pool:updated', sanitized);
-        return res.json({
-          success: true,
-          message: `Verified Bot @${data.result.username} (${data.result.first_name})`,
-          api: sanitized,
-        });
-      }
-      slot.status = 'error';
-      slot.lastError = data.description || 'Invalid Bot Token';
-      saveMultiStore();
-      return res.status(400).json({ success: false, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
-    } catch (err: any) {
-      slot.status = 'error';
-      slot.lastError = err.message;
-      saveMultiStore();
-      return res.status(500).json({ success: false, error: err.message, api: sanitizeApiSlotForClient(slot) });
-    }
-  }
-
-  if (slot.type === 'custom_http') {
-    if (!slot.endpointUrl) return res.status(400).json({ success: false, error: 'Endpoint URL is missing.' });
-    const urlCheck = validateExternalGatewayUrl(slot.endpointUrl);
-    if (!urlCheck.ok) {
-      slot.status = 'error';
-      slot.lastError = urlCheck.error || 'Invalid Endpoint URL';
-      saveMultiStore();
-      return res.status(400).json({ success: false, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
-    }
+    const startMs = Date.now();
     try {
       const headers: Record<string, string> = {};
       if (slot.authHeader) {
         headers['Authorization'] = slot.authHeader.includes(' ') ? slot.authHeader : `Bearer ${slot.authHeader}`;
       }
-      const probe = await fetch(slot.endpointUrl, { method: 'OPTIONS', headers, signal: AbortSignal.timeout(12000) }).catch(() =>
-        fetch(slot.endpointUrl!, { method: 'GET', headers, signal: AbortSignal.timeout(12000) })
+      const probe = await fetch(slot.endpointUrl, { method: 'HEAD', headers, redirect: 'manual', signal: AbortSignal.timeout(10000) }).catch(() =>
+        fetch(slot.endpointUrl!, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(10000) })
       );
+      const latencyMs = Date.now() - startMs;
+      slot.lastVerifiedAt = new Date().toISOString();
+      if (probe.status === 401 || probe.status === 403) {
+        slot.status = 'error';
+        slot.lastError = `SMS gateway rejected credentials (HTTP ${probe.status}).`;
+        saveMultiStore();
+        return res.status(400).json({ success: false, state: 'disconnected', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
+      if (probe.status === 429) {
+        slot.status = 'rate_limited';
+        slot.lastError = `SMS gateway rate limited (HTTP 429).`;
+        saveMultiStore();
+        return res.status(429).json({ success: false, state: 'rate_limited', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
+      if (probe.status === 404 || probe.status >= 500) {
+        slot.status = 'error';
+        slot.lastError = `SMS gateway returned HTTP ${probe.status}.`;
+        saveMultiStore();
+        return res.status(400).json({ success: false, state: 'error', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
       slot.status = slot.enabled ? 'active' : 'disabled';
       slot.lastError = undefined;
+      saveMultiStore();
+      const sanitized = sanitizeApiSlotForClient(slot);
+      broadcastEvent('api_pool:updated', sanitized);
+      return res.json({
+        success: true,
+        state: slot.enabled ? 'connected' : 'inactive',
+        httpStatus: probe.status,
+        latencyMs,
+        checkedAt: slot.lastVerifiedAt,
+        message: `SMS Gateway reachable (${urlCheck.url.hostname} · HTTP ${probe.status} · ${latencyMs}ms).`,
+        api: sanitized,
+      });
+    } catch (err: any) {
+      const latencyMs = Date.now() - startMs;
+      slot.status = 'error';
+      slot.lastError = `SMS Gateway unreachable: ${err?.message || 'network error'}`;
+      slot.lastVerifiedAt = new Date().toISOString();
+      saveMultiStore();
+      return res.status(400).json({ success: false, state: 'disconnected', latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+    }
+  }
+
+  if (slot.type === 'bot_api') {
+    if (!slot.botToken) {
+      slot.status = 'error';
+      slot.lastError = 'Bot token is empty.';
+      slot.lastVerifiedAt = new Date().toISOString();
+      saveMultiStore();
+      return res.status(400).json({ success: false, state: 'disconnected', error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+    }
+    const startMs = Date.now();
+    try {
+      const tgRes = await fetch(`https://api.telegram.org/bot${slot.botToken}/getMe`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      const latencyMs = Date.now() - startMs;
+      const data: any = await tgRes.json().catch(() => ({}));
+      const checkedAt = new Date().toISOString();
+      slot.lastVerifiedAt = checkedAt;
+      if (tgRes.ok && data?.ok) {
+        slot.botUsername = data.result.username;
+        slot.status = slot.enabled ? 'active' : 'disabled';
+        slot.lastError = undefined;
+        saveMultiStore();
+        const sanitized = sanitizeApiSlotForClient(slot);
+        broadcastEvent('api_pool:updated', sanitized);
+        return res.json({
+          success: true,
+          state: slot.enabled ? 'connected' : 'inactive',
+          verifiedLive: true,
+          httpStatus: tgRes.status,
+          latencyMs,
+          checkedAt,
+          message: `Verified Bot @${data.result.username} (${data.result.first_name}) · ${latencyMs}ms`,
+          api: sanitized,
+        });
+      }
+      const errCode = Number(data?.error_code || tgRes.status || 400);
+      const errState: 'rate_limited' | 'disconnected' | 'error' =
+        errCode === 429 ? 'rate_limited' : errCode === 401 || errCode === 403 || errCode === 404 ? 'disconnected' : 'error';
+      slot.status = errState === 'rate_limited' ? 'rate_limited' : 'error';
+      slot.lastError = data?.description || `Invalid Bot Token (HTTP ${errCode})`;
+      saveMultiStore();
+      const sanitized = sanitizeApiSlotForClient(slot);
+      broadcastEvent('api_pool:updated', sanitized);
+      return res.status(400).json({
+        success: false,
+        state: errState,
+        verifiedLive: false,
+        httpStatus: errCode,
+        latencyMs,
+        checkedAt,
+        error: slot.lastError,
+        api: sanitized,
+      });
+    } catch (err: any) {
+      const latencyMs = Date.now() - startMs;
+      slot.status = 'error';
+      slot.lastError = err?.message || 'Telegram Bot API unreachable.';
       slot.lastVerifiedAt = new Date().toISOString();
       saveMultiStore();
       const sanitized = sanitizeApiSlotForClient(slot);
       broadcastEvent('api_pool:updated', sanitized);
-      return res.json({ success: true, message: `Endpoint reachable (HTTP ${probe.status})`, api: sanitized });
-    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        state: 'disconnected',
+        verifiedLive: false,
+        latencyMs,
+        checkedAt: slot.lastVerifiedAt,
+        error: slot.lastError,
+        api: sanitized,
+      });
+    }
+  }
+
+  if (slot.type === 'custom_http') {
+    if (!slot.endpointUrl) return res.status(400).json({ success: false, state: 'error', error: 'Endpoint URL is missing.' });
+    const urlCheck = await validateExternalGatewayUrlAsync(slot.endpointUrl);
+    if (!urlCheck.ok) {
       slot.status = 'error';
-      slot.lastError = err.message;
+      slot.lastError = urlCheck.error || 'Invalid Endpoint URL';
+      slot.lastVerifiedAt = new Date().toISOString();
       saveMultiStore();
-      return res.status(400).json({ success: false, error: `Endpoint unreachable: ${err.message}`, api: sanitizeApiSlotForClient(slot) });
+      return res.status(400).json({ success: false, state: 'error', error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+    }
+    const startMs = Date.now();
+    try {
+      const headers: Record<string, string> = {};
+      if (slot.authHeader) {
+        headers['Authorization'] = slot.authHeader.includes(' ') ? slot.authHeader : `Bearer ${slot.authHeader}`;
+      }
+      const probe = await fetch(slot.endpointUrl, { method: 'OPTIONS', headers, redirect: 'manual', signal: AbortSignal.timeout(12000) }).catch(() =>
+        fetch(slot.endpointUrl!, { method: 'GET', headers, redirect: 'manual', signal: AbortSignal.timeout(12000) })
+      );
+      const latencyMs = Date.now() - startMs;
+      slot.lastVerifiedAt = new Date().toISOString();
+      if (probe.status === 401 || probe.status === 403) {
+        slot.status = 'error';
+        slot.lastError = `Endpoint authentication failed (HTTP ${probe.status}).`;
+        saveMultiStore();
+        return res.status(400).json({ success: false, state: 'disconnected', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
+      if (probe.status === 429) {
+        slot.status = 'rate_limited';
+        slot.lastError = 'Endpoint rate limited (HTTP 429).';
+        saveMultiStore();
+        return res.status(429).json({ success: false, state: 'rate_limited', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
+      if (probe.status === 404 || probe.status >= 500) {
+        slot.status = 'error';
+        slot.lastError = `Endpoint returned HTTP ${probe.status}.`;
+        saveMultiStore();
+        return res.status(400).json({ success: false, state: 'error', httpStatus: probe.status, latencyMs, error: slot.lastError, api: sanitizeApiSlotForClient(slot) });
+      }
+      slot.status = slot.enabled ? 'active' : 'disabled';
+      slot.lastError = undefined;
+      saveMultiStore();
+      const sanitized = sanitizeApiSlotForClient(slot);
+      broadcastEvent('api_pool:updated', sanitized);
+      return res.json({
+        success: true,
+        state: slot.enabled ? 'connected' : 'inactive',
+        httpStatus: probe.status,
+        latencyMs,
+        checkedAt: slot.lastVerifiedAt,
+        message: `Endpoint reachable (HTTP ${probe.status} · ${latencyMs}ms)`,
+        api: sanitized,
+      });
+    } catch (err: any) {
+      const latencyMs = Date.now() - startMs;
+      slot.status = 'error';
+      slot.lastError = err?.message || 'Endpoint unreachable.';
+      slot.lastVerifiedAt = new Date().toISOString();
+      saveMultiStore();
+      return res.status(400).json({ success: false, state: 'disconnected', latencyMs, error: `Endpoint unreachable: ${slot.lastError}`, api: sanitizeApiSlotForClient(slot) });
     }
   }
 
@@ -20343,6 +20493,9 @@ interface StoredOmnichannelConnection {
   failedTotal: number;
   lastTestedAt?: string;
   lastTestOk?: boolean;
+  lastState?: 'connected' | 'sandbox' | 'unverified' | 'rate_limited' | 'disconnected' | 'error' | 'inactive';
+  lastLatencyMs?: number;
+  lastHttpStatus?: number;
   lastError?: string;
   createdAt: string;
   updatedAt: string;
@@ -21711,64 +21864,192 @@ async function dispatchOmnichannelMessage(
   }
 }
 
+type OmnichannelProbeState = 'connected' | 'sandbox' | 'unverified' | 'rate_limited' | 'disconnected' | 'error' | 'inactive';
+
+interface OmnichannelProbeResult {
+  ok: boolean;
+  verifiedLive: boolean;
+  state: OmnichannelProbeState;
+  detail: string;
+  latencyMs: number;
+  httpStatus?: number;
+}
+
+function classifyHttpErrorState(status: number): OmnichannelProbeState {
+  if (status === 429) return 'rate_limited';
+  if (status === 401 || status === 403) return 'disconnected';
+  return 'error';
+}
+
+function classifyErrorMessageState(message: string): OmnichannelProbeState {
+  const lower = String(message || '').toLowerCase();
+  if (/rate.?limit|429|flood|quota|too many requests/.test(lower)) return 'rate_limited';
+  if (/unauthoriz|forbidden|invalid.*token|expired|revoked|cookie|connect\.sid|auth|401|403|enotfound|econnrefused|econnreset|socket/.test(lower)) {
+    return 'disconnected';
+  }
+  return 'error';
+}
+
 async function testOmnichannelConnection(
   conn: StoredOmnichannelConnection
-): Promise<{ ok: boolean; detail: string }> {
+): Promise<OmnichannelProbeResult> {
+  const startMs = Date.now();
+  const elapsed = () => Math.max(0, Date.now() - startMs);
   const creds = conn.credentials || {};
   if (conn.deliveryMode === 'sandbox_test') {
     const filled = Object.values(creds).filter((v) => String(v || '').trim().length > 0).length;
     if (filled === 0) {
-      return { ok: false, detail: 'Please provide at least one credential field.' };
+      return {
+        ok: false,
+        verifiedLive: false,
+        state: 'error',
+        detail: 'Please provide at least one credential field.',
+        latencyMs: elapsed(),
+      };
     }
     return {
       ok: true,
-      detail: `${conn.platform.toUpperCase()} sandbox profile ready (${filled} field(s)) — Note: Sandbox Test Mode simulates sends locally and does not deliver real carrier SMS.`,
+      verifiedLive: false,
+      state: 'sandbox',
+      detail: `${conn.platform.toUpperCase()} sandbox profile ready (${filled} field(s)) — Sandbox Test Mode simulates locally and does not deliver real messages.`,
+      latencyMs: elapsed(),
     };
   }
 
   const webhook = String(creds.webhookUrl || creds.endpointUrl || '').trim();
   if (webhook && (conn.deliveryMode === 'custom_webhook' || conn.platform !== 'sms')) {
     const urlCheck = await validateExternalGatewayUrlAsync(webhook);
-    if (!urlCheck.ok) return { ok: false, detail: urlCheck.error || 'Invalid webhook URL.' };
+    if (!urlCheck.ok) {
+      return {
+        ok: false,
+        verifiedLive: false,
+        state: 'error',
+        detail: urlCheck.error || 'Invalid webhook URL.',
+        latencyMs: elapsed(),
+      };
+    }
     try {
       const r = await fetch(webhook, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8000) }).catch(() =>
         fetch(webhook, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000) })
       );
-      if (r.status >= 500) {
-        return { ok: false, detail: `Endpoint returned HTTP ${r.status}` };
+      const latencyMs = elapsed();
+      if (r.status === 401 || r.status === 403) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'disconnected',
+          httpStatus: r.status,
+          latencyMs,
+          detail: `Gateway rejected authentication (HTTP ${r.status}).`,
+        };
       }
-      return { ok: true, detail: `Gateway reachable (HTTP ${r.status}).` };
+      if (r.status === 429) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'rate_limited',
+          httpStatus: r.status,
+          latencyMs,
+          detail: 'Gateway returned HTTP 429 (Rate Limited).',
+        };
+      }
+      if (r.status === 404 || r.status >= 500) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          httpStatus: r.status,
+          latencyMs,
+          detail: `Gateway endpoint returned HTTP ${r.status}.`,
+        };
+      }
+      return {
+        ok: true,
+        verifiedLive: true,
+        state: 'connected',
+        httpStatus: r.status,
+        latencyMs,
+        detail: `Gateway reachable (HTTP ${r.status} · ${latencyMs}ms).`,
+      };
     } catch (err: any) {
-      return { ok: false, detail: err?.message || 'Unable to reach gateway endpoint.' };
+      return {
+        ok: false,
+        verifiedLive: false,
+        state: 'disconnected',
+        latencyMs: elapsed(),
+        detail: err?.message || 'Unable to reach gateway endpoint.',
+      };
     }
   } else if (conn.deliveryMode === 'custom_webhook' && !webhook) {
-    return { ok: false, detail: 'Missing webhook / bridge URL.' };
+    return {
+      ok: false,
+      verifiedLive: false,
+      state: 'error',
+      latencyMs: elapsed(),
+      detail: 'Missing webhook / bridge URL.',
+    };
   }
 
   try {
     if (conn.platform === 'textnow') {
       const check = await verifyTextNowLiveSession(conn);
+      const latencyMs = elapsed();
       if (!check.ok) {
-        return { ok: false, detail: check.error || 'TextNow live session check failed.' };
+        const msg = check.error || 'TextNow live session check failed.';
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: classifyErrorMessageState(msg),
+          latencyMs,
+          detail: msg,
+        };
       }
       return {
         ok: true,
-        detail: `Live TextNow session verified for @${check.username}${check.phoneNumber ? ` (${check.phoneNumber})` : ''}. Ready for real SMS dispatch.`,
+        verifiedLive: true,
+        state: 'connected',
+        latencyMs,
+        detail: `Live TextNow session verified for @${check.username}${check.phoneNumber ? ` (${check.phoneNumber})` : ''} · ${latencyMs}ms.`,
       };
     }
     if (conn.platform === 'google_voice') {
       const gvEmail = String(creds.email || creds.username || '').trim();
-      if (!gvEmail) return { ok: false, detail: 'Google Voice requires an Email credential.' };
+      if (!gvEmail) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'Google Voice requires an Email credential.',
+        };
+      }
       const proxyUrl = creds.proxyRawUrl || (typeof resolveEffectiveProxyUrl === 'function' ? resolveEffectiveProxyUrl('google_voice') : undefined);
+      let proxyNote = 'No proxy configured';
       if (proxyUrl) {
         try {
           const pr = await httpsRequestOverProxy(proxyUrl, 'voice.google.com', '/', { timeoutMs: 8000 });
-          if (pr.status >= 200 && pr.status < 500) {
-            return { ok: true, detail: `Google Voice ready (${gvEmail}) via ${creds.proxyRegion || 'US/CA'} proxy.` };
+          if (pr.status >= 200 && pr.status < 400) {
+            proxyNote = `Proxy reaches voice.google.com (HTTP ${pr.status})`;
+          } else {
+            proxyNote = `Proxy returned HTTP ${pr.status} from voice.google.com`;
           }
-        } catch {}
+        } catch (proxyErr: any) {
+          return {
+            ok: false,
+            verifiedLive: false,
+            state: 'disconnected',
+            latencyMs: elapsed(),
+            detail: `Google Voice proxy unreachable: ${proxyErr?.message || 'connection failed'}.`,
+          };
+        }
       }
-      return { ok: true, detail: `Google Voice profile active (${gvEmail} · ${creds.proxyRegion || 'US'} routing).` };
+      return {
+        ok: true,
+        verifiedLive: false,
+        state: 'unverified',
+        latencyMs: elapsed(),
+        detail: `Google Voice credentials saved (${gvEmail} · ${proxyNote}). Add a live Bridge/Webhook URL to verify real sending & receiving.`,
+      };
     }
     if (conn.platform === 'instagram') {
       const igToken = String(creds.accessToken || '').trim();
@@ -21778,52 +22059,146 @@ async function testOmnichannelConnection(
           headers: { Authorization: `Bearer ${igToken}` },
           signal: AbortSignal.timeout(10000),
         });
+        const latencyMs = elapsed();
         const data: any = await r.json().catch(() => ({}));
-        if (!r.ok) return { ok: false, detail: data?.error?.message || `Instagram HTTP ${r.status}` };
-        return { ok: true, detail: `Instagram Graph connected: @${data?.username || igUserId}` };
+        if (!r.ok) {
+          return {
+            ok: false,
+            verifiedLive: false,
+            state: classifyHttpErrorState(r.status),
+            httpStatus: r.status,
+            latencyMs,
+            detail: data?.error?.message || `Instagram HTTP ${r.status}`,
+          };
+        }
+        return {
+          ok: true,
+          verifiedLive: true,
+          state: 'connected',
+          httpStatus: r.status,
+          latencyMs,
+          detail: `Instagram Graph API verified: @${data?.username || igUserId} · ${latencyMs}ms`,
+        };
       }
       const igUser = String(creds.username || creds.email || '').trim();
       const igPass = String(creds.password || '').trim();
       if (!igUser || (!igPass && !creds.apiKey)) {
-        return { ok: false, detail: 'Instagram requires Username/Email and Password.' };
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'Instagram requires either Graph Access Token + IG User ID, or Username/Email and Password.',
+        };
       }
       const proxyUrl = creds.proxyRawUrl || (typeof resolveEffectiveProxyUrl === 'function' ? resolveEffectiveProxyUrl('instagram') : undefined);
+      let proxyNote = 'Direct login not live-verified';
       if (proxyUrl) {
         try {
           const pr = await httpsRequestOverProxy(proxyUrl, 'www.instagram.com', '/', { timeoutMs: 8000 });
-          if (pr.status >= 200 && pr.status < 500) {
-            return { ok: true, detail: `Instagram signed in as @${igUser.replace(/^@+/, '')} (Proxy Tunnel Ready).` };
-          }
-        } catch {}
+          proxyNote =
+            pr.status >= 200 && pr.status < 400
+              ? `Proxy reaches instagram.com (HTTP ${pr.status})`
+              : `Proxy returned HTTP ${pr.status} from instagram.com`;
+        } catch (proxyErr: any) {
+          return {
+            ok: false,
+            verifiedLive: false,
+            state: 'disconnected',
+            latencyMs: elapsed(),
+            detail: `Instagram proxy unreachable: ${proxyErr?.message || 'connection failed'}.`,
+          };
+        }
       }
-      return { ok: true, detail: `Instagram credentials active (@${igUser.replace(/^@+/, '')}) for bulk DM.` };
+      return {
+        ok: true,
+        verifiedLive: false,
+        state: 'unverified',
+        latencyMs: elapsed(),
+        detail: `Instagram credentials saved (@${igUser.replace(/^@+/, '')} · ${proxyNote}). Connect Graph Access Token + IG User ID or Bridge URL for live verification.`,
+      };
     }
     if (conn.platform === 'whatsapp') {
       const pid = String(creds.phoneNumberId || '').trim();
       const tok = String(creds.accessToken || '').trim();
-      if (!pid || !tok) return { ok: false, detail: 'Phone Number ID & Access Token required.' };
+      if (!pid || !tok) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'WhatsApp Phone Number ID & Access Token required.',
+        };
+      }
       const r = await fetch(`https://graph.facebook.com/v19.0/${encodeURIComponent(pid)}`, {
         headers: { Authorization: `Bearer ${tok}` },
         signal: AbortSignal.timeout(10000),
       });
+      const latencyMs = elapsed();
       const data: any = await r.json().catch(() => ({}));
-      if (!r.ok) return { ok: false, detail: data?.error?.message || `WhatsApp HTTP ${r.status}` };
-      return { ok: true, detail: `Connected: ${data?.display_phone_number || pid}` };
+      if (!r.ok) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: classifyHttpErrorState(r.status),
+          httpStatus: r.status,
+          latencyMs,
+          detail: data?.error?.message || `WhatsApp HTTP ${r.status}`,
+        };
+      }
+      return {
+        ok: true,
+        verifiedLive: true,
+        state: 'connected',
+        httpStatus: r.status,
+        latencyMs,
+        detail: `WhatsApp Cloud verified: ${data?.display_phone_number || pid} · ${latencyMs}ms`,
+      };
     }
     if (conn.platform === 'viber') {
       const tok = String(creds.authToken || '').trim();
-      if (!tok) return { ok: false, detail: 'Viber Auth Token required.' };
+      if (!tok) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'Viber Auth Token required.',
+        };
+      }
       const r = await fetch('https://chatapi.viber.com/pa/get_account_info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Viber-Auth-Token': tok },
         body: '{}',
         signal: AbortSignal.timeout(10000),
       });
+      const latencyMs = elapsed();
       const data: any = await r.json().catch(() => ({}));
       if (!r.ok || data?.status !== 0) {
-        return { ok: false, detail: data?.status_message || `Viber HTTP ${r.status}` };
+        const msg = data?.status_message || `Viber HTTP ${r.status}`;
+        const vState: OmnichannelProbeState =
+          data?.status === 2 || r.status === 401 || r.status === 403
+            ? 'disconnected'
+            : r.status === 429 || data?.status === 11
+            ? 'rate_limited'
+            : classifyHttpErrorState(r.status);
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: vState,
+          httpStatus: r.status,
+          latencyMs,
+          detail: msg,
+        };
       }
-      return { ok: true, detail: `Viber Bot verified: ${data?.name || conn.label}` };
+      return {
+        ok: true,
+        verifiedLive: true,
+        state: 'connected',
+        httpStatus: r.status,
+        latencyMs,
+        detail: `Viber Bot verified: ${data?.name || conn.label} · ${latencyMs}ms`,
+      };
     }
     if (conn.platform === 'messenger') {
       const fbToken = String(creds.accessToken || creds.pageAccessToken || '').trim();
@@ -21833,16 +22208,39 @@ async function testOmnichannelConnection(
           headers: { Authorization: `Bearer ${fbToken}` },
           signal: AbortSignal.timeout(10000),
         });
+        const latencyMs = elapsed();
         const data: any = await r.json().catch(() => ({}));
-        if (!r.ok) return { ok: false, detail: data?.error?.message || `Messenger HTTP ${r.status}` };
-        return { ok: true, detail: `Messenger Page connected: ${data?.name || fbPageId}` };
+        if (!r.ok) {
+          return {
+            ok: false,
+            verifiedLive: false,
+            state: classifyHttpErrorState(r.status),
+            httpStatus: r.status,
+            latencyMs,
+            detail: data?.error?.message || `Messenger HTTP ${r.status}`,
+          };
+        }
+        return {
+          ok: true,
+          verifiedLive: true,
+          state: 'connected',
+          httpStatus: r.status,
+          latencyMs,
+          detail: `Messenger Page verified: ${data?.name || fbPageId} · ${latencyMs}ms`,
+        };
       }
     }
     if (conn.platform === 'messenger' || conn.platform === 'tiktok' || conn.platform === 'snapchat') {
       const email = String(creds.email || '').trim();
       const password = String(creds.password || '').trim();
       if (!email || !password) {
-        return { ok: false, detail: 'Email address and Password (or Bridge URL / Token) are required.' };
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'Email address and Password (or Bridge URL / Token) are required.',
+        };
       }
       const proxyUrl = typeof resolveEffectiveProxyUrl === 'function' ? resolveEffectiveProxyUrl(conn.platform) : undefined;
       const targetHost =
@@ -21851,34 +22249,96 @@ async function testOmnichannelConnection(
           : conn.platform === 'tiktok'
           ? 'www.tiktok.com'
           : 'accounts.snapchat.com';
+      let proxyNote = 'Direct login not live-verified';
       if (proxyUrl) {
         try {
           const pr = await httpsRequestOverProxy(proxyUrl, targetHost, '/', { timeoutMs: 8000 });
-          if (pr.status >= 200 && pr.status < 500) {
-            return { ok: true, detail: `Signed in as ${email} (Proxy Tunnel Ready).` };
-          }
-        } catch {}
+          proxyNote =
+            pr.status >= 200 && pr.status < 400
+              ? `Proxy reaches ${targetHost} (HTTP ${pr.status})`
+              : `Proxy returned HTTP ${pr.status} from ${targetHost}`;
+        } catch (proxyErr: any) {
+          return {
+            ok: false,
+            verifiedLive: false,
+            state: 'disconnected',
+            latencyMs: elapsed(),
+            detail: `${conn.platform.toUpperCase()} proxy unreachable: ${proxyErr?.message || 'connection failed'}.`,
+          };
+        }
       }
-      return { ok: true, detail: `Email & Password session active (${email}).` };
+      return {
+        ok: true,
+        verifiedLive: false,
+        state: 'unverified',
+        latencyMs: elapsed(),
+        detail: `${conn.platform.toUpperCase()} credentials saved (${email} · ${proxyNote}). Add a Bridge URL or official Token to verify live delivery.`,
+      };
     }
     if (conn.platform === 'sms') {
       const sid = String(creds.twilioSid || '').trim();
       const tok = String(creds.authToken || '').trim();
-      if (!sid || !tok) return { ok: false, detail: 'SID & Auth Token required.' };
+      if (!sid || !tok) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: 'error',
+          latencyMs: elapsed(),
+          detail: 'Twilio Account SID & Auth Token required.',
+        };
+      }
       const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}.json`, {
         headers: { Authorization: `Basic ${Buffer.from(`${sid}:${tok}`).toString('base64')}` },
         signal: AbortSignal.timeout(10000),
       });
+      const latencyMs = elapsed();
       const data: any = await r.json().catch(() => ({}));
-      if (!r.ok) return { ok: false, detail: data?.message || `Twilio HTTP ${r.status}` };
-      return { ok: true, detail: `Twilio Account verified (${data?.status || 'active'}).` };
+      if (!r.ok) {
+        return {
+          ok: false,
+          verifiedLive: false,
+          state: classifyHttpErrorState(r.status),
+          httpStatus: r.status,
+          latencyMs,
+          detail: data?.message || `Twilio HTTP ${r.status}`,
+        };
+      }
+      const acctStatus = String(data?.status || 'active').toLowerCase();
+      if (acctStatus !== 'active') {
+        return {
+          ok: false,
+          verifiedLive: true,
+          state: acctStatus === 'suspended' ? 'disconnected' : 'error',
+          httpStatus: r.status,
+          latencyMs,
+          detail: `Twilio account is ${acctStatus} (not active).`,
+        };
+      }
+      return {
+        ok: true,
+        verifiedLive: true,
+        state: 'connected',
+        httpStatus: r.status,
+        latencyMs,
+        detail: `Twilio Account verified (active) · ${latencyMs}ms`,
+      };
     }
     return {
       ok: false,
+      verifiedLive: false,
+      state: 'error',
+      latencyMs: elapsed(),
       detail: 'Provide valid credentials for this platform.',
     };
   } catch (err: any) {
-    return { ok: false, detail: err?.message || 'Connection verification failed.' };
+    const msg = err?.message || 'Connection verification failed.';
+    return {
+      ok: false,
+      verifiedLive: false,
+      state: classifyErrorMessageState(msg),
+      latencyMs: elapsed(),
+      detail: msg,
+    };
   }
 }
 
@@ -22133,7 +22593,7 @@ app.delete('/api/omnichannel/connections/:id', requireIntegrationManagerToken, (
   return res.json({ success: true });
 });
 
-app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerToken, (req: Request, res: Response) => {
+app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerToken, async (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const { ids, action } = req.body || {};
   if (!Array.isArray(ids) || ids.length === 0) {
@@ -22141,6 +22601,9 @@ app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerTo
   }
   const idSet = new Set<string>(ids.map(String));
   let affected = 0;
+  let activated = 0;
+  let failed = 0;
+  const results: Array<{ id: string; label: string; state: OmnichannelProbeState; ok: boolean; detail: string }> = [];
 
   if (action === 'delete') {
     const before = omnichannelStore.connections.length;
@@ -22148,19 +22611,50 @@ app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerTo
       (c) => !(idSet.has(c.id) && canUseIntegrationPlatform(actorUser, c.platform))
     );
     affected = before - omnichannelStore.connections.length;
-  } else if (action === 'activate' || action === 'deactivate') {
-    const nextStatus = action === 'activate' ? 'active' : 'inactive';
+  } else if (action === 'deactivate') {
     const nowIso = new Date().toISOString();
     omnichannelStore.connections = omnichannelStore.connections.map((c) => {
       if (!idSet.has(c.id) || !canUseIntegrationPlatform(actorUser, c.platform)) return c;
       affected += 1;
       return {
         ...c,
-        status: nextStatus,
-        lastError: nextStatus === 'active' ? undefined : c.lastError,
+        status: 'inactive',
+        lastState: 'inactive',
         updatedAt: nowIso,
       };
     });
+  } else if (action === 'activate') {
+    const nowIso = new Date().toISOString();
+    const targets = omnichannelStore.connections.filter(
+      (c) => idSet.has(c.id) && canUseIntegrationPlatform(actorUser, c.platform)
+    );
+    await Promise.all(
+      targets.map(async (conn) => {
+        affected += 1;
+        const probe = await testOmnichannelConnection(conn);
+        conn.lastTestedAt = nowIso;
+        conn.lastTestOk = probe.ok;
+        conn.lastState = probe.state;
+        conn.lastLatencyMs = probe.latencyMs;
+        conn.lastHttpStatus = probe.httpStatus;
+        conn.updatedAt = nowIso;
+        if (probe.ok) {
+          conn.status = 'active';
+          conn.lastError = undefined;
+          activated += 1;
+        } else {
+          conn.lastError = probe.detail;
+          failed += 1;
+        }
+        results.push({
+          id: conn.id,
+          label: conn.label,
+          state: probe.state,
+          ok: probe.ok,
+          detail: probe.detail,
+        });
+      })
+    );
   } else {
     return res.status(400).json({ success: false, error: 'Unsupported bulk action.' });
   }
@@ -22174,6 +22668,9 @@ app.post('/api/omnichannel/connections/bulk-action', requireIntegrationManagerTo
   return res.json({
     success: true,
     affected,
+    activated,
+    failed,
+    results,
     connections: visibleConnections.map((c) => sanitizeOmnichannelConnection(c, true)),
   });
 });
@@ -22196,12 +22693,20 @@ app.post('/api/omnichannel/connections/:id/reconnect', requireIntegrationManager
   conn.status = result.ok ? 'active' : conn.status;
   conn.lastTestedAt = nowIso;
   conn.lastTestOk = result.ok;
+  conn.lastState = result.state;
+  conn.lastLatencyMs = result.latencyMs;
+  conn.lastHttpStatus = result.httpStatus;
   conn.lastError = result.ok ? undefined : result.detail;
   conn.updatedAt = nowIso;
   saveOmnichannelStore();
   broadcastEvent('omnichannel:sync', { reason: 'connection_reconnected', ts: Date.now() });
   return res.json({
     success: result.ok,
+    verifiedLive: result.verifiedLive,
+    state: result.state,
+    latencyMs: result.latencyMs,
+    httpStatus: result.httpStatus,
+    checkedAt: nowIso,
     detail: result.detail,
     connection: sanitizeOmnichannelConnection(conn, true),
   });
@@ -22221,14 +22726,23 @@ app.post('/api/omnichannel/connections/:id/test', requireIntegrationManagerToken
     });
   }
   const result = await testOmnichannelConnection(conn);
-  conn.lastTestedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  conn.lastTestedAt = nowIso;
   conn.lastTestOk = result.ok;
+  conn.lastState = conn.status === 'inactive' ? 'inactive' : result.state;
+  conn.lastLatencyMs = result.latencyMs;
+  conn.lastHttpStatus = result.httpStatus;
   conn.lastError = result.ok ? undefined : result.detail;
-  conn.updatedAt = new Date().toISOString();
+  conn.updatedAt = nowIso;
   saveOmnichannelStore();
   broadcastEvent('omnichannel:sync', { reason: 'connection_tested', ts: Date.now() });
   return res.json({
     success: result.ok,
+    verifiedLive: result.verifiedLive,
+    state: conn.lastState,
+    latencyMs: result.latencyMs,
+    httpStatus: result.httpStatus,
+    checkedAt: nowIso,
     detail: result.detail,
     connection: sanitizeOmnichannelConnection(conn, true),
   });
@@ -22242,27 +22756,81 @@ app.post('/api/omnichannel/connections/verify-all', requireIntegrationManagerTok
   const nowIso = new Date().toISOString();
   const targetConns = omnichannelStore.connections.filter((c) => canUseIntegrationPlatform(authUser, c.platform));
 
+  const items: Array<{
+    id: string;
+    platform: OmnichannelPlatformId;
+    label: string;
+    state: OmnichannelProbeState;
+    ok: boolean;
+    verifiedLive: boolean;
+    latencyMs: number;
+    httpStatus?: number;
+    detail: string;
+    checkedAt: string;
+  }> = [];
+
   await Promise.all(
     targetConns.map(async (conn) => {
       if (conn.status === 'inactive') {
         conn.lastTestedAt = nowIso;
         conn.lastTestOk = false;
+        conn.lastState = 'inactive';
         conn.lastError = conn.lastError || 'Account manually deactivated.';
+        items.push({
+          id: conn.id,
+          platform: conn.platform,
+          label: conn.label,
+          state: 'inactive',
+          ok: false,
+          verifiedLive: false,
+          latencyMs: 0,
+          detail: conn.lastError,
+          checkedAt: nowIso,
+        });
         return;
       }
       const result = await testOmnichannelConnection(conn);
       conn.lastTestedAt = nowIso;
       conn.lastTestOk = result.ok;
+      conn.lastState = result.state;
+      conn.lastLatencyMs = result.latencyMs;
+      conn.lastHttpStatus = result.httpStatus;
       conn.lastError = result.ok ? undefined : result.detail;
       conn.updatedAt = nowIso;
+      items.push({
+        id: conn.id,
+        platform: conn.platform,
+        label: conn.label,
+        state: result.state,
+        ok: result.ok,
+        verifiedLive: result.verifiedLive,
+        latencyMs: result.latencyMs,
+        httpStatus: result.httpStatus,
+        detail: result.detail,
+        checkedAt: nowIso,
+      });
     })
   );
+
+  const summary = {
+    total: items.length,
+    connected: items.filter((i) => i.state === 'connected').length,
+    sandbox: items.filter((i) => i.state === 'sandbox').length,
+    unverified: items.filter((i) => i.state === 'unverified').length,
+    rateLimited: items.filter((i) => i.state === 'rate_limited').length,
+    disconnected: items.filter((i) => i.state === 'disconnected').length,
+    error: items.filter((i) => i.state === 'error').length,
+    inactive: items.filter((i) => i.state === 'inactive').length,
+    checkedAt: nowIso,
+  };
 
   saveOmnichannelStore();
   broadcastEvent('omnichannel:sync', { reason: 'connections_verified_all', ts: Date.now() });
   return res.json({
     success: true,
     checkedCount: targetConns.length,
+    summary,
+    items,
     connections: targetConns.map((c) => sanitizeOmnichannelConnection(c, isPrivileged)),
   });
 });
@@ -28933,14 +29501,41 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
   const origin = getBaseOrigin(req);
   const role = normalizeUserRole(((req as any).authUser?.role as string | undefined) || 'member');
   const revealWebhookToken = role === 'super_admin' || role === 'admin';
-  const telegramMtprotoActive = multiStore.userbots.filter((u) => u.isConnected && u.healthStatus === 'active');
-  const telegramTelethonActive = telethonStore.sessions.filter((s) => s.isConnected);
-  const telegramBotActive = getActiveBotSlotsForConsent();
+  const telegramMtprotoActive = multiStore.userbots.filter(
+    (u) =>
+      (u.isConnected || Boolean(u.isLiveTelegramClient)) &&
+      u.healthStatus === 'active' &&
+      u.spambotStatus !== 'banned' &&
+      u.spambotStatus !== 'limited'
+  );
+  const telegramMtprotoErrors = multiStore.userbots.filter(
+    (u) => !telegramMtprotoActive.includes(u)
+  );
+  const telegramTelethonActive = telethonStore.sessions.filter((s) => s.isConnected && !s.lastError);
+  const telegramTelethonErrors = telethonStore.sessions.filter((s) => !s.isConnected || Boolean(s.lastError));
+  const telegramBotSlotsAll = multiStore.apiPool.filter((s) => s.type === 'bot_api');
+  const telegramBotActive = telegramBotSlotsAll.filter((b) => b.enabled && b.status === 'active' && !b.lastError);
+  const telegramBotErrors = telegramBotSlotsAll.filter((b) => b.enabled && (b.status === 'error' || Boolean(b.lastError)));
   const tgMod = moduleWebhooksRegistry.find((m) => m.slug === 'telegram_bot');
+
+  const tgConnectedCount = telegramMtprotoActive.length + telegramTelethonActive.length + telegramBotActive.length;
+  const tgErrorCount = telegramMtprotoErrors.length + telegramTelethonErrors.length + telegramBotErrors.length;
+  const tgFirstError =
+    telegramBotErrors[0]?.lastError ||
+    telegramTelethonErrors[0]?.lastError ||
+    telegramMtprotoErrors[0]?.spambotMessage;
+  const tgStatusState: OmnichannelProbeState =
+    tgConnectedCount > 0 ? 'connected' : tgErrorCount > 0 ? 'disconnected' : 'inactive';
 
   const channels: Record<string, {
     platform: string;
     connectedCount: number;
+    verifiedCount: number;
+    unverifiedCount: number;
+    sandboxCount: number;
+    errorCount: number;
+    inactiveCount: number;
+    statusState: OmnichannelProbeState;
     activeLabels: string[];
     webhookUrl?: string;
     authenticatedWebhookUrl?: string;
@@ -28949,7 +29544,13 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
   }> = {
     telegram: {
       platform: 'telegram',
-      connectedCount: telegramMtprotoActive.length + telegramTelethonActive.length + telegramBotActive.length,
+      connectedCount: tgConnectedCount,
+      verifiedCount: tgConnectedCount,
+      unverifiedCount: 0,
+      sandboxCount: 0,
+      errorCount: tgErrorCount,
+      inactiveCount: Math.max(0, telegramBotSlotsAll.filter((b) => !b.enabled).length),
+      statusState: tgStatusState,
       activeLabels: [
         ...telegramMtprotoActive.map((u) => `${u.label} (${u.phone})`),
         ...telegramTelethonActive.map((s) => `Telethon: ${s.label}`),
@@ -28961,17 +29562,66 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
           ? `${origin}${tgMod.webhookPath}?token=${encodeURIComponent(tgMod.internalToken)}`
           : undefined,
       pollerRunning: Boolean(botRecoveryStore.settings.pollerEnabled && !botRecoveryStore.settings.webhookActive),
+      hasError: tgFirstError,
     },
   };
 
   for (const plat of OMNICHANNEL_PLATFORM_IDS) {
-    const activeConns = omnichannelStore.connections.filter((c) => c.platform === plat && c.status === 'active');
+    const platConns = omnichannelStore.connections.filter((c) => c.platform === plat);
+    const activeEnabled = platConns.filter((c) => c.status === 'active');
+    const inactiveConns = platConns.filter((c) => c.status === 'inactive');
+    const errorConns = activeEnabled.filter(
+      (c) =>
+        c.lastTestOk === false ||
+        Boolean(c.lastError) ||
+        c.lastState === 'error' ||
+        c.lastState === 'disconnected' ||
+        c.lastState === 'rate_limited'
+    );
+    const healthyConns = activeEnabled.filter((c) => !errorConns.includes(c));
+    const sandboxConns = healthyConns.filter((c) => c.deliveryMode === 'sandbox_test' || c.lastState === 'sandbox');
+    const unverifiedConns = healthyConns.filter(
+      (c) =>
+        !sandboxConns.includes(c) &&
+        (c.lastState === 'unverified' ||
+          ((c.deliveryMode === 'direct_login' || plat === 'google_voice' || plat === 'tiktok' || plat === 'snapchat') &&
+            c.lastState !== 'connected'))
+    );
+    const verifiedConns = healthyConns.filter(
+      (c) => !sandboxConns.includes(c) && !unverifiedConns.includes(c) && (c.lastState === 'connected' || c.lastTestOk === true)
+    );
     const modEntry = moduleWebhooksRegistry.find((m) => m.slug === plat);
-    const errConn = activeConns.find((c) => c.lastError);
+    const errConn = errorConns[0];
+    const platState: OmnichannelProbeState =
+      verifiedConns.length > 0
+        ? 'connected'
+        : sandboxConns.length > 0
+        ? 'sandbox'
+        : unverifiedConns.length > 0
+        ? 'unverified'
+        : errorConns.some((c) => c.lastState === 'rate_limited')
+        ? 'rate_limited'
+        : errorConns.length > 0
+        ? 'disconnected'
+        : 'inactive';
+
     channels[plat] = {
       platform: plat,
-      connectedCount: activeConns.length,
-      activeLabels: activeConns.map((c) => `${c.label} (${c.deliveryMode})`),
+      connectedCount: healthyConns.length,
+      verifiedCount: verifiedConns.length,
+      unverifiedCount: unverifiedConns.length,
+      sandboxCount: sandboxConns.length,
+      errorCount: errorConns.length,
+      inactiveCount: inactiveConns.length,
+      statusState: platState,
+      activeLabels: healthyConns.map((c) => {
+        const tag = sandboxConns.includes(c)
+          ? 'sandbox'
+          : unverifiedConns.includes(c)
+          ? 'unverified'
+          : 'verified';
+        return `${c.label} (${tag})`;
+      }),
       webhookUrl: modEntry ? `${origin}${modEntry.webhookPath}` : `${origin}/api/webhooks/module/${plat}`,
       authenticatedWebhookUrl:
         revealWebhookToken && modEntry
@@ -28986,6 +29636,9 @@ app.get('/api/inbox/channels-status', requireAuthToken, (req: Request, res: Resp
     channels,
     totalConnectedChannels: Object.values(channels).filter((c) => c.connectedCount > 0).length,
     totalConnectedAccounts: Object.values(channels).reduce((acc, c) => acc + c.connectedCount, 0),
+    totalVerifiedAccounts: Object.values(channels).reduce((acc, c) => acc + c.verifiedCount, 0),
+    totalUnverifiedAccounts: Object.values(channels).reduce((acc, c) => acc + c.unverifiedCount, 0),
+    totalErrorAccounts: Object.values(channels).reduce((acc, c) => acc + c.errorCount, 0),
   });
 });
 

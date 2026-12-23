@@ -24,6 +24,8 @@ import {
   AtSign,
   ExternalLink,
   Wand2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { AudienceList, Contact, ContactGroup, TelethonQueuedTarget } from '../types';
 
@@ -188,11 +190,37 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
   const [otpDeliveryInfo, setOtpDeliveryInfo] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
 
-  // Import StringSession Form
+  // Import StringSession Form + Inline Auto-Generator (Phone -> OTP -> 2FA -> StringSession)
   const [importLabel, setImportLabel] = useState('');
   const [importApiId, setImportApiId] = useState('');
   const [importApiHash, setImportApiHash] = useState('');
   const [importSessionString, setImportSessionString] = useState('');
+  const [showGenerator, setShowGenerator] = useState(true);
+  const [genPhone, setGenPhone] = useState('');
+  const [genOtpToken, setGenOtpToken] = useState('');
+  const [genPendingContext, setGenPendingContext] = useState<{
+    phone: string;
+    apiId: string;
+    apiHash: string;
+    label: string;
+    phoneCodeHash: string;
+    pendingSessionString: string;
+  } | null>(null);
+  const [genOtpCode, setGenOtpCode] = useState('');
+  const [genTwoFaPassword, setGenTwoFaPassword] = useState('');
+  const [genRequires2FA, setGenRequires2FA] = useState(false);
+  const [genDeliveryInfo, setGenDeliveryInfo] = useState('');
+  const [genBusy, setGenBusy] = useState(false);
+  const [generatedAccount, setGeneratedAccount] = useState<{
+    id?: string;
+    firstName?: string;
+    lastName?: string;
+    username?: string;
+    phone?: string;
+    dcId?: number | null;
+  } | null>(null);
+  const [hideGeneratedSession, setHideGeneratedSession] = useState(false);
+  const [copiedGenerated, setCopiedGenerated] = useState(false);
   const [inspectResult, setInspectResult] = useState<{
     valid?: boolean;
     dcId?: number;
@@ -559,6 +587,162 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
     }
   };
 
+  const handleGenerateSendOtp = async () => {
+    setBanner(null);
+    const cleanPhone = genPhone.trim();
+    const cleanApiId = importApiId.trim();
+    const cleanApiHash = importApiHash.trim();
+    if (!cleanApiId || !/^\d+$/.test(cleanApiId) || !cleanApiHash) {
+      setBanner({
+        type: 'error',
+        text: 'Enter a valid numeric API ID and 32-char App API Hash above first.',
+      });
+      return;
+    }
+    if (!cleanPhone) {
+      setBanner({
+        type: 'error',
+        text: 'Enter your international Telegram phone number (e.g. +8801XXXXXXXXX or +15551234567).',
+      });
+      return;
+    }
+    setGenBusy(true);
+    try {
+      const { ok, data } = await safeFetchJson('/api/telethon/send-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: cleanPhone,
+          apiId: cleanApiId,
+          apiHash: cleanApiHash,
+          label: importLabel.trim() || `Telethon ${cleanPhone}`,
+        }),
+      });
+      if (!ok || !data?.success) {
+        setBanner({ type: 'error', text: data?.error || 'Failed to request Telegram OTP.' });
+        return;
+      }
+      setGenOtpToken(data.otpToken);
+      setGenPendingContext({
+        phone: data.phone || cleanPhone,
+        apiId: cleanApiId,
+        apiHash: cleanApiHash,
+        label: importLabel.trim() || `Telethon ${data.phone || cleanPhone}`,
+        phoneCodeHash: data.phoneCodeHash || '',
+        pendingSessionString: data.pendingSessionString || '',
+      });
+      setGenRequires2FA(false);
+      setGenOtpCode('');
+      setGenTwoFaPassword('');
+      setGeneratedAccount(null);
+      setGenDeliveryInfo(
+        data.message ||
+          `OTP sent to ${data.phone || cleanPhone} (${data.deliveryLabel || data.deliveryType || 'Telegram'}, DC ${data.dcId ?? 'auto'}).`
+      );
+      setBanner({
+        type: 'success',
+        text: `Telegram OTP sent to ${data.phone || cleanPhone}. Enter the code below to generate your StringSession.`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'error', text: err?.message || 'Network error sending OTP.' });
+    } finally {
+      setGenBusy(false);
+    }
+  };
+
+  const handleGenerateCompleteStringSession = async () => {
+    setBanner(null);
+    if (!genRequires2FA && !genOtpCode.trim()) {
+      setBanner({ type: 'error', text: 'Enter the verification OTP code received from Telegram.' });
+      return;
+    }
+    if (genRequires2FA && !genTwoFaPassword.trim()) {
+      setBanner({ type: 'error', text: 'Enter your Telegram Two-Step Verification (2FA) password.' });
+      return;
+    }
+    setGenBusy(true);
+    try {
+      const { ok, data } = await safeFetchJson('/api/telethon/sign-in', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          otpToken: genOtpToken,
+          code: genOtpCode.trim(),
+          password: genTwoFaPassword.trim(),
+          passwordOnly: genRequires2FA && !genOtpCode.trim(),
+          autoSave: false,
+          ...(genPendingContext
+            ? {
+                phone: genPendingContext.phone,
+                apiId: genPendingContext.apiId,
+                apiHash: genPendingContext.apiHash,
+                label: genPendingContext.label,
+                phoneCodeHash: genPendingContext.phoneCodeHash,
+                pendingSessionString: genPendingContext.pendingSessionString,
+              }
+            : {}),
+        }),
+      });
+      if (data?.requires2FA) {
+        setGenRequires2FA(true);
+        setGenOtpCode('');
+        if (data.pendingSessionString) {
+          setGenPendingContext((prev) =>
+            prev ? { ...prev, pendingSessionString: data.pendingSessionString } : prev
+          );
+        }
+        setBanner({
+          type: 'error',
+          text: data.error || 'Two-Step Verification (2FA) is enabled on this account. Enter your 2FA password below.',
+        });
+        return;
+      }
+      if (!ok || !data?.success || !data?.sessionString) {
+        setBanner({ type: 'error', text: data?.error || 'Could not generate Telethon StringSession.' });
+        return;
+      }
+      setImportSessionString(data.sessionString);
+      setHideGeneratedSession(true);
+      if (!importLabel.trim() && data.label) {
+        setImportLabel(data.label);
+      }
+      setGeneratedAccount(data.account || null);
+      setInspectResult({
+        valid: true,
+        dcId: data.dcId ?? data.account?.dcId ?? undefined,
+        serverAddress: data.serverAddress || undefined,
+        port: data.port || 443,
+      });
+      setGenOtpToken('');
+      setGenPendingContext(null);
+      setGenOtpCode('');
+      setGenTwoFaPassword('');
+      setGenRequires2FA(false);
+      setGenDeliveryInfo('');
+      setShowGenerator(false);
+      setBanner({
+        type: 'success',
+        text: `Authentic Telethon StringSession generated for ${data.account?.phone || genPhone}. Click "Verify & Save Session" below to save it.`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'error', text: err?.message || 'Error generating StringSession.' });
+    } finally {
+      setGenBusy(false);
+    }
+  };
+
+  const handleCopyGeneratedSession = async () => {
+    if (!importSessionString.trim()) return;
+    try {
+      await navigator.clipboard.writeText(importSessionString.trim());
+      setCopiedGenerated(true);
+      setTimeout(() => setCopiedGenerated(false), 2000);
+      setBanner({ type: 'success', text: 'Copied generated Telethon StringSession to clipboard.' });
+    } catch {
+      setBanner({ type: 'error', text: 'Could not copy StringSession.' });
+    }
+  };
+
   const handleImportSession = async (e: React.FormEvent) => {
     e.preventDefault();
     setBanner(null);
@@ -568,7 +752,7 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          label: importLabel || 'Imported Telethon Session',
+          label: importLabel || (generatedAccount?.phone ? `Telethon ${generatedAccount.phone}` : 'Telethon Session'),
           apiId: importApiId,
           apiHash: importApiHash,
           sessionString: importSessionString,
@@ -582,10 +766,13 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
         upsertStoredTelethonBackup(data.restorePayload);
       }
       setImportSessionString('');
+      setGeneratedAccount(null);
+      setHideGeneratedSession(false);
       setInspectResult(null);
+      setGenPhone('');
       setBanner({
         type: 'success',
-        text: `Imported & verified Telethon session (${data.latencyMs ?? 0}ms latency).`,
+        text: `Verified & saved Telethon session (${data.latencyMs ?? 0}ms latency).`,
       });
       await loadStatusAndSessions();
     } catch (err: any) {
@@ -1198,7 +1385,7 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                      API Hash
+                      App API Hash
                     </label>
                     <input
                       type="password"
@@ -1210,19 +1397,208 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                     />
                   </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 mb-1">
-                    Telethon StringSession
-                  </label>
-                  <textarea
-                    rows={3}
-                    required
-                    value={importSessionString}
-                    onChange={(e) => setImportSessionString(e.target.value)}
-                    placeholder="1BVtsOHoBu..."
-                    className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono"
-                  />
+
+                {/* Inline Authentic StringSession Auto-Generator (Phone -> OTP -> 2FA) */}
+                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowGenerator((prev) => !prev)}
+                    className="w-full flex items-center justify-between gap-2 text-left"
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Auto-Generate Original StringSession (Phone → OTP → 2FA)</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      {showGenerator ? 'Hide' : 'Open'}
+                    </span>
+                  </button>
+
+                  {showGenerator && (
+                    <div className="space-y-2.5 pt-1 border-t border-emerald-500/20">
+                      {!genOtpToken ? (
+                        <div className="space-y-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 mb-1">
+                              Phone Number (International E.164)
+                            </label>
+                            <div className="relative">
+                              <Phone className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-2.5" />
+                              <input
+                                type="text"
+                                value={genPhone}
+                                onChange={(e) => setGenPhone(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleGenerateSendOtp();
+                                  }
+                                }}
+                                placeholder="+15551234567"
+                                className="w-full pl-8 pr-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-mono"
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={genBusy}
+                            onClick={() => void handleGenerateSendOtp()}
+                            className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+                          >
+                            {genBusy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                            <span>Send Telegram OTP</span>
+                          </button>
+                          <p className="text-[10px] text-neutral-500 dark:text-neutral-400">
+                            Uses Telegram&apos;s real MTProto protocol ({runtime?.engine === 'python-telethon' ? 'Python Telethon' : 'Node.js MTProto'}) to generate a genuine StringSession directly into the box below.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-700 dark:text-sky-300">
+                            {genDeliveryInfo}
+                          </div>
+                          {!genRequires2FA && (
+                            <div>
+                              <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 mb-1">
+                                Step 2: OTP Verification Code
+                              </label>
+                              <input
+                                type="text"
+                                value={genOtpCode}
+                                onChange={(e) => setGenOtpCode(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleGenerateCompleteStringSession();
+                                  }
+                                }}
+                                placeholder="12345"
+                                className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-mono"
+                              />
+                            </div>
+                          )}
+                          <div>
+                            <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 mb-1">
+                              {genRequires2FA
+                                ? 'Step 3: 2FA Cloud Password (Required)'
+                                : '2FA Cloud Password (Only if enabled on Telegram)'}
+                            </label>
+                            <div className="relative">
+                              <Lock className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-2.5" />
+                              <input
+                                type="password"
+                                value={genTwoFaPassword}
+                                onChange={(e) => setGenTwoFaPassword(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleGenerateCompleteStringSession();
+                                  }
+                                }}
+                                placeholder="Enter Telegram 2FA password"
+                                className="w-full pl-8 pr-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={genBusy}
+                              onClick={() => void handleGenerateCompleteStringSession()}
+                              className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
+                            >
+                              {genBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {genRequires2FA
+                                  ? 'Verify 2FA & Generate StringSession'
+                                  : 'Verify OTP & Generate StringSession'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setGenOtpToken('');
+                                setGenPendingContext(null);
+                                setGenRequires2FA(false);
+                                setGenOtpCode('');
+                                setGenTwoFaPassword('');
+                                setGenDeliveryInfo('');
+                              }}
+                              className="px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-600 dark:text-neutral-300"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[11px] font-semibold text-neutral-600 dark:text-neutral-400">
+                      Telethon StringSession {generatedAccount ? '(Auto-Generated)' : ''}
+                    </label>
+                    {importSessionString.trim() && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setHideGeneratedSession((prev) => !prev)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 text-[10px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                        >
+                          {hideGeneratedSession ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          <span>{hideGeneratedSession ? 'Show' : 'Hide'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyGeneratedSession()}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-neutral-200 dark:border-neutral-700 text-[10px] font-semibold text-sky-600 dark:text-sky-400 hover:bg-sky-500/10"
+                        >
+                          {copiedGenerated ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedGenerated ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {hideGeneratedSession && importSessionString.trim() ? (
+                    <div className="w-full px-3 py-2.5 rounded-lg border border-emerald-500/35 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono text-neutral-700 dark:text-neutral-200 flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {importSessionString.slice(0, 12)}••••••••••••••••••••••••{importSessionString.slice(-8)}
+                      </span>
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0">
+                        {importSessionString.length} chars
+                      </span>
+                    </div>
+                  ) : (
+                    <textarea
+                      rows={3}
+                      required
+                      value={importSessionString}
+                      onChange={(e) => {
+                        setImportSessionString(e.target.value);
+                        if (generatedAccount) setGeneratedAccount(null);
+                      }}
+                      placeholder="1BVtsOHoBu..."
+                      className="w-full px-3 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono"
+                    />
+                  )}
+                </div>
+                {generatedAccount && (
+                  <div className="p-2.5 rounded-lg text-[11px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                    Authenticated as <strong>{generatedAccount.firstName} {generatedAccount.lastName || ''}</strong>
+                    {generatedAccount.username ? ` (@${generatedAccount.username})` : ''} · {generatedAccount.phone}
+                    {' '}— click <strong>Verify &amp; Save Session</strong> below to save.
+                  </div>
+                )}
                 {inspectResult && (
                   <div
                     className={`p-2.5 rounded-lg text-[11px] font-mono border ${
@@ -1232,7 +1608,7 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                     }`}
                   >
                     {inspectResult.valid
-                      ? `Valid StringSession · DC ${inspectResult.dcId} (${inspectResult.serverAddress}:${inspectResult.port})`
+                      ? `Valid StringSession · DC ${inspectResult.dcId ?? '—'}${inspectResult.serverAddress ? ` (${inspectResult.serverAddress}:${inspectResult.port ?? 443})` : ''}`
                       : inspectResult.error}
                   </div>
                 )}
@@ -1247,30 +1623,15 @@ export const TelethonHubView: React.FC<TelethonHubViewProps> = ({
                   </button>
                   <button
                     type="submit"
-                    disabled={authBusy}
-                    className="flex-1 py-2 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-60"
+                    disabled={authBusy || !importSessionString.trim()}
+                    className={`flex-1 py-2 px-4 rounded-lg text-white text-xs font-semibold flex items-center justify-center gap-2 disabled:opacity-60 transition-colors ${
+                      generatedAccount
+                        ? 'bg-emerald-600 hover:bg-emerald-500'
+                        : 'bg-sky-600 hover:bg-sky-500'
+                    }`}
                   >
                     {authBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
                     <span>Verify &amp; Save Session</span>
-                  </button>
-                </div>
-
-                <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2">
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Don&apos;t have a StringSession yet? Enter your API ID &amp; Hash above and generate one automatically via Phone OTP.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (importApiId.trim()) setApiId(importApiId.trim());
-                      if (importApiHash.trim()) setApiHash(importApiHash.trim());
-                      if (importLabel.trim()) setLabel(importLabel.trim());
-                      setConnectMode('otp');
-                    }}
-                    className="w-full py-2 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    <span>Auto-Generate StringSession via Phone OTP</span>
                   </button>
                 </div>
               </form>

@@ -118,6 +118,12 @@ import {
 interface ChannelStatusEntry {
   platform: string;
   connectedCount: number;
+  verifiedCount?: number;
+  unverifiedCount?: number;
+  sandboxCount?: number;
+  errorCount?: number;
+  inactiveCount?: number;
+  statusState?: 'connected' | 'sandbox' | 'unverified' | 'rate_limited' | 'disconnected' | 'error' | 'inactive';
   activeLabels: string[];
   webhookUrl?: string;
   pollerRunning?: boolean;
@@ -598,6 +604,9 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     channels: Record<string, ChannelStatusEntry>;
     totalConnectedChannels: number;
     totalConnectedAccounts: number;
+    totalVerifiedAccounts?: number;
+    totalUnverifiedAccounts?: number;
+    totalErrorAccounts?: number;
   } | null>(null);
   const [syncingLive, setSyncingLive] = useState(false);
   const [syncLiveNotice, setSyncLiveNotice] = useState<string | null>(null);
@@ -625,6 +634,9 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
           channels: data.channels,
           totalConnectedChannels: Number(data.totalConnectedChannels || 0),
           totalConnectedAccounts: Number(data.totalConnectedAccounts || 0),
+          totalVerifiedAccounts: typeof data.totalVerifiedAccounts === 'number' ? data.totalVerifiedAccounts : undefined,
+          totalUnverifiedAccounts: typeof data.totalUnverifiedAccounts === 'number' ? data.totalUnverifiedAccounts : undefined,
+          totalErrorAccounts: typeof data.totalErrorAccounts === 'number' ? data.totalErrorAccounts : undefined,
         });
       }
     } catch {}
@@ -2623,8 +2635,10 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   {isViewer
                     ? 'Customer Support Chat'
                     : channelsStatus
-                    ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalConnectedAccounts} Connected`
-                    : `${userbotSessions.filter((u) => u.healthStatus === 'active').length} Userbots Active · Telepluse`}
+                    ? `${channelsStatus.totalConnectedChannels}/10 Platforms · ${channelsStatus.totalVerifiedAccounts ?? channelsStatus.totalConnectedAccounts} Live${
+                        (channelsStatus.totalUnverifiedAccounts || 0) > 0 ? ` · ${channelsStatus.totalUnverifiedAccounts} Unv` : ''
+                      }${(channelsStatus.totalErrorAccounts || 0) > 0 ? ` · ${channelsStatus.totalErrorAccounts} Err` : ''}`
+                    : `${userbotSessions.filter((u) => (u.isConnected || u.isLiveTelegramClient) && u.healthStatus === 'active').length} Userbots Live · Telepluse`}
                 </span>
               </div>
 
@@ -2701,31 +2715,47 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                   ] as MessagingPlatform[]
                 ).map((plat) => {
                   const info = channelsStatus.channels[plat];
-                  const isConnected = Boolean(info && info.connectedCount > 0);
+                  const st = info?.statusState || (info && info.connectedCount > 0 ? 'connected' : 'inactive');
+                  const isVerifiedLive = st === 'connected' && Boolean(info && (info.verifiedCount ?? info.connectedCount) > 0);
+                  const isWarnState = st === 'unverified' || st === 'sandbox' || st === 'rate_limited';
+                  const isErrState = st === 'disconnected' || st === 'error' || Boolean(info && info.connectedCount === 0 && (info.errorCount || 0) > 0);
                   const isFiltered = platformFilter === plat;
                   const meta = getPlatformMeta(plat);
+                  const pillTitle = isVerifiedLive
+                    ? `${meta.name}: ${info.verifiedCount ?? info.connectedCount} verified live (${info.activeLabels.join(', ')})`
+                    : isWarnState
+                    ? `${meta.name}: ${st.replace('_', ' ')} — ${info?.activeLabels?.join(', ') || info?.hasError || 'not live-verified'}`
+                    : isErrState
+                    ? `${meta.name}: disconnected/error (${info?.hasError || 'check Integrations'})`
+                    : `${meta.name}: Not connected yet (click to filter)`;
                   return (
                     <button
                       key={plat}
                       type="button"
                       onClick={() => setPlatformFilter((prev) => (prev === plat ? 'all' : plat))}
-                      title={
-                        isConnected
-                          ? `${meta.name}: ${info.connectedCount} active (${info.activeLabels.join(', ')})`
-                          : `${meta.name}: Not connected yet (click to filter)`
-                      }
+                      title={pillTitle}
                       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium border shrink-0 transition-colors ${
                         isFiltered
                           ? 'border-[#3390EC] bg-[#3390EC]/15 text-[#1b6ec2] dark:text-sky-300'
-                          : isConnected
+                          : isVerifiedLive
                           ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                          : isWarnState
+                          ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                          : isErrState
+                          ? 'border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300'
                           : 'border-neutral-200 dark:border-[#242F3D] bg-neutral-50 dark:bg-[#0E1621] text-neutral-400 dark:text-neutral-500'
                       }`}
                     >
                       <PlatformLogo platform={plat} size={11} />
                       <span>{meta.shortName}</span>
-                      {isConnected && (
+                      {isVerifiedLive && (
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+                      )}
+                      {!isVerifiedLive && isWarnState && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block" />
+                      )}
+                      {!isVerifiedLive && !isWarnState && isErrState && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />
                       )}
                     </button>
                   );

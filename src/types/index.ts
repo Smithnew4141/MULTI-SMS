@@ -166,6 +166,46 @@ export type MessagingPlatform = OmnichannelPlatform | 'telegram';
 
 export type ChannelActiveStatus = 'active' | 'inactive';
 
+export type PlatformConnectionState =
+  | 'connected'
+  | 'sandbox'
+  | 'unverified'
+  | 'rate_limited'
+  | 'disconnected'
+  | 'error'
+  | 'inactive';
+
+export interface StatusReportItem {
+  uid: string;
+  platform: MessagingPlatform;
+  sourceKind: 'omnichannel' | 'telegram_userbot' | 'telegram_bot' | 'telethon';
+  label: string;
+  state: PlatformConnectionState;
+  ok: boolean;
+  verifiedLive: boolean;
+  latencyMs?: number;
+  httpStatus?: number;
+  detail: string;
+  checkedAt: string;
+}
+
+export interface StatusVerificationSummary {
+  total: number;
+  connected: number;
+  sandbox: number;
+  unverified: number;
+  rateLimited: number;
+  disconnected: number;
+  error: number;
+  inactive: number;
+  checkedAt: string;
+}
+
+export interface StatusVerificationReport {
+  summary: StatusVerificationSummary;
+  items: StatusReportItem[];
+}
+
 export interface OmnichannelConnection {
   id: string;
   platform: OmnichannelPlatform;
@@ -180,6 +220,9 @@ export interface OmnichannelConnection {
   failedTotal: number;
   lastTestedAt?: string;
   lastTestOk?: boolean;
+  lastState?: PlatformConnectionState;
+  lastLatencyMs?: number;
+  lastHttpStatus?: number;
   lastError?: string;
   createdAt: string;
   updatedAt: string;
