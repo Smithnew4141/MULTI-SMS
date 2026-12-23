@@ -16,6 +16,7 @@ export interface UserAccount {
   isOnline?: boolean;
   lastActiveAt?: string;
   googleLinked?: boolean;
+  googleEmail?: string;
   avatar: string;
   department: string;
   assignedPort: number;

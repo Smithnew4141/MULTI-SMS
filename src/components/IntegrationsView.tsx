@@ -317,11 +317,12 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
   const [editingConnId, setEditingConnId] = useState<string | null>(null);
   const [connLabel, setConnLabel] = useState('');
   const [connStatus, setConnStatus] = useState<'active' | 'inactive'>('active');
-  const [connDeliveryMode, setConnDeliveryMode] = useState<'live_api' | 'custom_webhook' | 'sandbox_test' | 'direct_login'>('sandbox_test');
+  const [connDeliveryMode, setConnDeliveryMode] = useState<'live_api' | 'custom_webhook' | 'sandbox_test' | 'direct_login'>('live_api');
   const [connDailyLimit, setConnDailyLimit] = useState<number>(5000);
   const [connCreds, setConnCreds] = useState<Record<string, string>>({});
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [savingConn, setSavingConn] = useState(false);
+  const [showSetupGuide, setShowSetupGuide] = useState(false);
 
   // TextNow Email Account Creation (Built-in Server US/Canada Proxy Pool & Tunnel Relay)
   const [tnProxyNodes, setTnProxyNodes] = useState<TextNowProxyNode[]>([]);
@@ -1146,6 +1147,14 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
         ? `/api/omnichannel/connections/${encodeURIComponent(editingConnId)}`
         : '/api/omnichannel/connections';
       const method = editingConnId ? 'PATCH' : 'POST';
+      const sanitizedCreds: Record<string, string> = {};
+      for (const [k, v] of Object.entries(connCreds)) {
+        const trimmed = String(v ?? '').trim();
+        if (!trimmed) continue;
+        // Skip unchanged masked secrets when editing so saved server credentials stay intact
+        if (editingConnId && trimmed.includes('••••')) continue;
+        sanitizedCreds[k] = trimmed;
+      }
       const res = await fetch(url, {
         method,
         headers: {
@@ -1158,7 +1167,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
           status: connStatus,
           deliveryMode: resolvedDeliveryMode,
           dailyLimit: connDailyLimit,
-          credentials: connCreds,
+          credentials: sanitizedCreds,
         }),
       });
       const data = await res.json().catch(() => null);
@@ -1175,10 +1184,10 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       setStatusBanner({
         type: 'success',
         text: editingConnId
-          ? `Updated ${getPlatformMeta(selectedPlatform).name} account "${effectiveLabel}" (${resolvedDeliveryMode}).`
+          ? `Updated ${getPlatformMeta(selectedPlatform).name} account "${effectiveLabel}" (${resolvedDeliveryMode}). Credentials remain saved and active after logout.`
           : missingLiveTransport
           ? `Connected ${getPlatformMeta(selectedPlatform).name} account "${effectiveLabel}". To send & receive live messages in Live Chat, also paste your Access Token or Bridge Webhook URL below or configure the incoming Webhook.`
-          : `Connected ${getPlatformMeta(selectedPlatform).name} account "${effectiveLabel}" with live messaging (${resolvedDeliveryMode}).`,
+          : `Connected ${getPlatformMeta(selectedPlatform).name} account "${effectiveLabel}" (${resolvedDeliveryMode}). Credentials are saved on the server and remain active even after Admin logout.`,
       });
       resetOmniForm(selectedPlatform);
     } catch (err: any) {
@@ -1206,9 +1215,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
     try {
       let botUsername: string | undefined;
       if (trimmedToken && !trimmedToken.includes('•')) {
+        const authHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        };
         const vRes = await fetch('/api/bot/verify', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({ botToken: trimmedToken }),
         });
         const vData = await vRes.json().catch(() => null);
@@ -1228,7 +1241,10 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
 
       const saveRes = await fetch('/api/api-pool', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
         body: JSON.stringify({
           id: editingBotId || undefined,
           label: botLabel.trim(),
@@ -1581,11 +1597,13 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       } else if (row.sourceKind === 'telegram_bot') {
         await fetch(`/api/api-pool/${encodeURIComponent(row.rawId)}`, {
           method: 'DELETE',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         });
         await fetchAllIntegrations();
       } else if (row.sourceKind === 'telegram_userbot') {
         await fetch(`/api/userbots/${encodeURIComponent(row.rawId)}`, {
           method: 'DELETE',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
         }).catch(() => {});
         onDeleteUserbot(row.rawId);
       }
@@ -1819,6 +1837,27 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                     <span>Refresh</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Persistent Credentials & Quick-Navigation Summary Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-2.5 text-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span className="text-neutral-700 dark:text-neutral-200">
+                    <strong>Persistent Server Storage:</strong> All saved tokens, API keys, and connected accounts stay active even after Super Admin or Admin logs out so team members can keep using Live Chat uninterrupted.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = document.getElementById('connected-accounts-section');
+                    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>View Connected ({unifiedRows.length})</span>
+                </button>
               </div>
 
               {/* Single-Page Platform Selector Strip */}
@@ -3088,36 +3127,51 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               )}
             </div>
 
-          {/* Direct Official Integration Links for Active Platform */}
+          {/* Direct Official Integration Links for Active Platform (Collapsible for streamlined setup) */}
           {(() => {
             const bundle = PLATFORM_INTEGRATION_LINKS[activePlatformDef.id];
             if (!bundle) return null;
+            const hasExisting = (platformCounts[activePlatformDef.id]?.total || 0) > 0;
+            const isOpen = showSetupGuide || (!hasExisting && !editingConnId);
             return (
-              <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 p-3.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="rounded-xl border border-sky-500/25 bg-sky-500/5 px-3.5 py-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSetupGuide((prev) => !prev)}
+                  className="w-full flex flex-wrap items-center justify-between gap-2 text-left"
+                >
                   <div className="text-xs font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
                     <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Official {activePlatformDef.name} Integration Links &amp; Setup Guide</span>
+                    <span>Official {activePlatformDef.name} Setup Guide &amp; Links</span>
                   </div>
-                  <span className="text-[10px] text-neutral-600 dark:text-neutral-300">
-                    Min Required: <strong>{bundle.minInputs}</strong>
-                  </span>
-                </div>
-                <p className="text-[11px] text-neutral-600 dark:text-neutral-400">{bundle.shortNote}</p>
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  {bundle.links.map((lnk) => (
-                    <a
-                      key={lnk.url}
-                      href={lnk.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-white dark:bg-neutral-900 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors"
-                    >
-                      <span>{lnk.label}</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                  ))}
-                </div>
+                  <div className="flex items-center gap-2 text-[10px] text-neutral-600 dark:text-neutral-300">
+                    <span>
+                      Min Required: <strong>{bundle.minInputs}</strong>
+                    </span>
+                    <span className="font-semibold text-sky-600 dark:text-sky-400">
+                      {isOpen ? 'Hide' : 'Show'}
+                    </span>
+                  </div>
+                </button>
+                {isOpen && (
+                  <>
+                    <p className="text-[11px] text-neutral-600 dark:text-neutral-400">{bundle.shortNote}</p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {bundle.links.map((lnk) => (
+                        <a
+                          key={lnk.url}
+                          href={lnk.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-500/35 bg-white dark:bg-neutral-900 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors"
+                        >
+                          <span>{lnk.label}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })()}
@@ -3252,28 +3306,39 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                         ))}
                       </select>
                     ) : (
-                      <div className="relative">
-                        <input
-                          type={field.secret && !isRevealed ? 'password' : field.key === 'email' ? 'email' : 'text'}
-                          value={val}
-                          onChange={(e) => setConnCreds((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                          placeholder={field.placeholder}
-                          required={field.required && !editingConnId}
-                          disabled={!isTeamManager}
-                          className="w-full pl-3 pr-9 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono"
-                        />
-                        {field.secret && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRevealedSecrets((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                      <>
+                        <div className="relative">
+                          <input
+                            type={field.secret && !isRevealed ? 'password' : field.key === 'email' ? 'email' : 'text'}
+                            value={val}
+                            onChange={(e) => setConnCreds((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                            placeholder={
+                              editingConnId && field.secret && String(val).includes('••••')
+                                ? 'Saved on server — leave unchanged to keep'
+                                : field.placeholder
                             }
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-200"
-                          >
-                            {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                          </button>
+                            required={field.required && !editingConnId}
+                            disabled={!isTeamManager}
+                            className="w-full pl-3 pr-9 py-2 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs font-mono"
+                          />
+                          {field.secret && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedSecrets((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
+                              }
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-200"
+                            >
+                              {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                        {editingConnId && field.secret && String(val).includes('••••') && (
+                          <p className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-1">
+                            Credential retained on server. Type a new value only to replace it.
+                          </p>
                         )}
-                      </div>
+                      </>
                     )}
                   </div>
                 );
@@ -3311,7 +3376,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
       ) : null}
 
       {/* Unified Connected Platforms & Accounts List */}
-      <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-5 space-y-4">
+      <div id="connected-accounts-section" className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">

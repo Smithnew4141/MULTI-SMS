@@ -86,7 +86,12 @@ try {
         if (!headers.has('X-Requested-With')) {
           headers.set('X-Requested-With', 'TelepluseCRM');
         }
-        if (!PUBLIC_API_PREFIXES.some((p) => urlPath.startsWith(p))) {
+        const isPublicEndpoint = PUBLIC_API_PREFIXES.some((p) =>
+          p === '/api/auth/google-admin'
+            ? urlPath === p || urlPath.startsWith(`${p}?`)
+            : urlPath.startsWith(p)
+        );
+        if (!isPublicEndpoint) {
           const token = getActiveAuthToken();
           if (token && !headers.has('Authorization')) {
             headers.set('Authorization', `Bearer ${token}`);

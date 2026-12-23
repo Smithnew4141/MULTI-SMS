@@ -104,14 +104,49 @@ function compactChatsForLocalStorage(
   return out;
 }
 
+const DEMO_CONTACT_IDS = new Set(['c_01', 'c_02', 'c_03', 'c_04', 'c_05', 'c_06', 'c_07', 'c_08']);
+const DEMO_CAMPAIGN_IDS = new Set(['cmp_101', 'cmp_102', 'cmp_103']);
+const DEMO_RULE_IDS = new Set(['rule_01', 'rule_02', 'rule_03', 'rule_04']);
+const DEMO_WEBHOOK_IDS = new Set(['wh_01', 'wh_02', 'wh_03']);
+const DEMO_WEBHOOK_LOG_IDS = new Set(['log_01', 'log_02', 'log_03']);
+const DEMO_FILE_IDS = new Set(['f_01', 'f_02', 'f_03']);
+const DEMO_AUDIT_IDS = new Set(['aud_01', 'aud_02', 'aud_03', 'aud_04']);
+const DEMO_AUDIENCE_IDS = new Set(['aud_tg_verified', 'aud_vip_orders']);
+
 export const storageService = {
-  getContacts: (): Contact[] => load(STORAGE_KEYS.CONTACTS, initialContacts),
+  getContacts: (): Contact[] => {
+    const items = load<Contact[]>(STORAGE_KEYS.CONTACTS, initialContacts);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((c) => c && !DEMO_CONTACT_IDS.has(c.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.CONTACTS, cleaned);
+    return cleaned;
+  },
   setContacts: (contacts: Contact[]) => save(STORAGE_KEYS.CONTACTS, contacts),
 
-  getCampaigns: (): Campaign[] => load(STORAGE_KEYS.CAMPAIGNS, initialCampaigns),
+  getCampaigns: (): Campaign[] => {
+    const items = load<Campaign[]>(STORAGE_KEYS.CAMPAIGNS, initialCampaigns);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((c) => c && !DEMO_CAMPAIGN_IDS.has(c.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.CAMPAIGNS, cleaned);
+    return cleaned;
+  },
   setCampaigns: (campaigns: Campaign[]) => save(STORAGE_KEYS.CAMPAIGNS, campaigns),
 
-  getChats: (): Record<string, ChatMessage[]> => load(STORAGE_KEYS.CHATS, initialChatMessages),
+  getChats: (): Record<string, ChatMessage[]> => {
+    const map = load<Record<string, ChatMessage[]>>(STORAGE_KEYS.CHATS, initialChatMessages);
+    if (!map || typeof map !== 'object') return {};
+    let changed = false;
+    const cleaned: Record<string, ChatMessage[]> = {};
+    for (const [cid, list] of Object.entries(map)) {
+      if (DEMO_CONTACT_IDS.has(cid)) {
+        changed = true;
+        continue;
+      }
+      cleaned[cid] = Array.isArray(list) ? list : [];
+    }
+    if (changed) save(STORAGE_KEYS.CHATS, cleaned);
+    return cleaned;
+  },
   setChats: (chats: Record<string, ChatMessage[]>) => {
     try {
       localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(compactChatsForLocalStorage(chats, 40, 48 * 1024)));
@@ -126,19 +161,51 @@ export const storageService = {
     }
   },
 
-  getAutoResponses: (): AutoResponseRule[] => load(STORAGE_KEYS.AUTO_RESPONSES, initialAutoResponses),
+  getAutoResponses: (): AutoResponseRule[] => {
+    const items = load<AutoResponseRule[]>(STORAGE_KEYS.AUTO_RESPONSES, initialAutoResponses);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((r) => r && !DEMO_RULE_IDS.has(r.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.AUTO_RESPONSES, cleaned);
+    return cleaned;
+  },
   setAutoResponses: (rules: AutoResponseRule[]) => save(STORAGE_KEYS.AUTO_RESPONSES, rules),
 
-  getWebhooks: (): WebhookEndpoint[] => load(STORAGE_KEYS.WEBHOOKS, initialWebhooks),
+  getWebhooks: (): WebhookEndpoint[] => {
+    const items = load<WebhookEndpoint[]>(STORAGE_KEYS.WEBHOOKS, initialWebhooks);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((w) => w && !DEMO_WEBHOOK_IDS.has(w.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.WEBHOOKS, cleaned);
+    return cleaned;
+  },
   setWebhooks: (webhooks: WebhookEndpoint[]) => save(STORAGE_KEYS.WEBHOOKS, webhooks),
 
-  getWebhookLogs: (): WebhookLog[] => load(STORAGE_KEYS.WEBHOOK_LOGS, initialWebhookLogs),
+  getWebhookLogs: (): WebhookLog[] => {
+    const items = load<WebhookLog[]>(STORAGE_KEYS.WEBHOOK_LOGS, initialWebhookLogs);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((l) => l && !DEMO_WEBHOOK_LOG_IDS.has(l.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.WEBHOOK_LOGS, cleaned);
+    return cleaned;
+  },
   setWebhookLogs: (logs: WebhookLog[]) => save(STORAGE_KEYS.WEBHOOK_LOGS, logs),
 
-  getWordPressConfig: (): WordPressConfig => load(STORAGE_KEYS.WP_CONFIG, initialWordPressConfig),
+  getWordPressConfig: (): WordPressConfig => {
+    const cfg = load<WordPressConfig>(STORAGE_KEYS.WP_CONFIG, initialWordPressConfig);
+    if (cfg?.siteUrl === 'https://enterprise-store.wp-telepulse.com') {
+      save(STORAGE_KEYS.WP_CONFIG, initialWordPressConfig);
+      return initialWordPressConfig;
+    }
+    return cfg;
+  },
   setWordPressConfig: (cfg: WordPressConfig) => save(STORAGE_KEYS.WP_CONFIG, cfg),
 
-  getGoogleSync: (): GoogleContactsSync => load(STORAGE_KEYS.GOOGLE_SYNC, initialGoogleSync),
+  getGoogleSync: (): GoogleContactsSync => {
+    const cfg = load<GoogleContactsSync>(STORAGE_KEYS.GOOGLE_SYNC, initialGoogleSync);
+    if (cfg?.accountEmail === 'growth-team@telepulse.enterprise') {
+      save(STORAGE_KEYS.GOOGLE_SYNC, initialGoogleSync);
+      return initialGoogleSync;
+    }
+    return cfg;
+  },
   setGoogleSync: (sync: GoogleContactsSync) => save(STORAGE_KEYS.GOOGLE_SYNC, sync),
 
   getBotConfig: (): TelegramBotConfig => {
@@ -162,20 +229,38 @@ export const storageService = {
   getUserbotSessions: (): UserbotSession[] => load(STORAGE_KEYS.USERBOT_SESSIONS, initialUserbotSessions),
   setUserbotSessions: (sessions: UserbotSession[]) => save(STORAGE_KEYS.USERBOT_SESSIONS, sessions),
 
-  getAudienceLists: (): AudienceList[] => load(STORAGE_KEYS.AUDIENCE_LISTS, initialAudienceLists),
+  getAudienceLists: (): AudienceList[] => {
+    const items = load<AudienceList[]>(STORAGE_KEYS.AUDIENCE_LISTS, initialAudienceLists);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((a) => a && !DEMO_AUDIENCE_IDS.has(a.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.AUDIENCE_LISTS, cleaned);
+    return cleaned;
+  },
   setAudienceLists: (lists: AudienceList[]) => save(STORAGE_KEYS.AUDIENCE_LISTS, lists),
 
   getCampaignBackups: (): CampaignBackupSnapshot[] => load(STORAGE_KEYS.CAMPAIGN_BACKUPS, initialCampaignBackups),
   setCampaignBackups: (backups: CampaignBackupSnapshot[]) => save(STORAGE_KEYS.CAMPAIGN_BACKUPS, backups),
 
-  getCloudFiles: (): CloudFile[] => load(STORAGE_KEYS.CLOUD_FILES, initialCloudFiles),
+  getCloudFiles: (): CloudFile[] => {
+    const items = load<CloudFile[]>(STORAGE_KEYS.CLOUD_FILES, initialCloudFiles);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((f) => f && !DEMO_FILE_IDS.has(f.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.CLOUD_FILES, cleaned);
+    return cleaned;
+  },
   setCloudFiles: (files: CloudFile[]) => save(STORAGE_KEYS.CLOUD_FILES, files),
 
-  getAuditLogs: (): AuditLog[] => load(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs),
+  getAuditLogs: (): AuditLog[] => {
+    const items = load<AuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs);
+    if (!Array.isArray(items)) return [];
+    const cleaned = items.filter((a) => a && !DEMO_AUDIT_IDS.has(a.id));
+    if (cleaned.length !== items.length) save(STORAGE_KEYS.AUDIT_LOGS, cleaned);
+    return cleaned;
+  },
   setAuditLogs: (logs: AuditLog[]) => save(STORAGE_KEYS.AUDIT_LOGS, logs),
   removeAuditLogIds: (ids: string[]) => {
     const idSet = new Set(ids);
-    const next = load<AuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs).filter((l) => !idSet.has(l.id));
+    const next = load<AuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs).filter((l) => !idSet.has(l.id) && !DEMO_AUDIT_IDS.has(l.id));
     save(STORAGE_KEYS.AUDIT_LOGS, next);
     return next;
   },
@@ -260,19 +345,32 @@ export const storageService = {
   getLanguage: (): string => load(STORAGE_KEYS.LANG, 'en'),
   setLanguage: (lang: string) => save(STORAGE_KEYS.LANG, lang || 'en'),
 
-  getModeratorRouting: (): ModeratorRoutingConfig =>
-    load<ModeratorRoutingConfig>(STORAGE_KEYS.MODERATOR_ROUTING, {
+  getModeratorRouting: (): ModeratorRoutingConfig => {
+    const cfg = load<ModeratorRoutingConfig>(STORAGE_KEYS.MODERATOR_ROUTING, {
       enabled: true,
-      mode: 'specific_moderator',
-      defaultModeratorId: 'usr_mod_1',
+      mode: 'round_robin',
+      defaultModeratorId: '',
       autoRouteNewContacts: true,
       autoRouteInboundMessages: true,
       lastRoundRobinIndex: 0,
-    }),
+    });
+    if (cfg?.defaultModeratorId === 'usr_mod_1') {
+      const cleaned: ModeratorRoutingConfig = {
+        ...cfg,
+        mode: cfg.mode === 'specific_moderator' ? 'round_robin' : cfg.mode,
+        defaultModeratorId: '',
+      };
+      save(STORAGE_KEYS.MODERATOR_ROUTING, cleaned);
+      return cleaned;
+    }
+    return cfg;
+  },
   setModeratorRouting: (cfg: ModeratorRoutingConfig) => save(STORAGE_KEYS.MODERATOR_ROUTING, cfg),
 
   logAction: (action: string, entity: string, details: string, user: UserAccount) => {
-    const logs = load(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs);
+    const logs = load<AuditLog[]>(STORAGE_KEYS.AUDIT_LOGS, initialAuditLogs).filter(
+      (a) => a && !DEMO_AUDIT_IDS.has(a.id)
+    );
     const newLog: AuditLog = {
       id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       userId: user.id,

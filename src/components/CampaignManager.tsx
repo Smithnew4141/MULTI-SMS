@@ -1680,12 +1680,12 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                   <div className="max-w-xs mx-auto bg-white dark:bg-neutral-900 rounded-2xl p-3.5 shadow-md border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-900 dark:text-neutral-100 space-y-2">
                     <div className="whitespace-pre-wrap leading-relaxed text-[11px]">
                       {messageText
-                        .replace(/\{\{First_Name\}\}/gi, sampleContact?.customFields?.First_Name || sampleContact?.name.split(' ')[0] || 'Marcus')
-                        .replace(/\{\{Order_Number\}\}/gi, sampleContact?.customFields?.Order_Number || 'ORD-9042')
-                        .replace(/\{\{Customer_Tier\}\}/gi, sampleContact?.customFields?.Customer_Tier || 'Enterprise VIP')
-                        .replace(/\{\{name\}\}/gi, sampleContact?.name || 'Marcus Vance')
-                        .replace(/\{\{company\}\}/gi, sampleContact?.company || 'Apex Logistics')
-                        .replace(/\{\{phone\}\}/gi, sampleContact?.phoneNumber || '+8801711223344')}
+                        .replace(/\{\{First_Name\}\}/gi, sampleContact?.customFields?.First_Name || sampleContact?.name.split(' ')[0] || 'Customer')
+                        .replace(/\{\{Order_Number\}\}/gi, sampleContact?.customFields?.Order_Number || 'ORDER-ID')
+                        .replace(/\{\{Customer_Tier\}\}/gi, sampleContact?.customFields?.Customer_Tier || 'Standard')
+                        .replace(/\{\{name\}\}/gi, sampleContact?.name || 'Customer Name')
+                        .replace(/\{\{company\}\}/gi, sampleContact?.company || 'Company Name')
+                        .replace(/\{\{phone\}\}/gi, sampleContact?.phoneNumber || '+10000000000')}
                       {autoAppendOptOutFooter && !/stop|unsubscribe/i.test(messageText)
                         ? '\n\nReply STOP or /unsubscribe to opt out.'
                         : ''}

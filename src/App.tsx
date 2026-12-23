@@ -556,7 +556,18 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
   const [gmpQuotaDismissed, setGmpQuotaDismissed] = useState<boolean>(false);
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
-  const currentUser = authenticatedUser || allUsers[0];
+  const currentUser: UserAccount = authenticatedUser || {
+    id: '',
+    username: '',
+    name: '',
+    email: '',
+    role: 'member',
+    status: 'suspended',
+    googleLinked: false,
+    avatar: '',
+    department: '',
+    assignedPort: 0,
+  };
 
   // Universal Notification Center State
   const [liveNotifications, setLiveNotifications] = useState<AppNotification[]>([]);
@@ -1318,6 +1329,24 @@ export default function App() {
     }
   };
 
+  const formatGoogleAuthError = (err: any, fallback: string): string => {
+    const code = String(err?.code || '');
+    if (code === 'auth/popup-blocked') {
+      return 'Browser blocked the Google sign-in popup. Please allow popups for this site and try again.';
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return 'Google sign-in popup was closed before completing.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Domain "${host}" is not yet added to Firebase Authentication Authorized Domains. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error contacting Google Authentication. Check your connection and try again.';
+    }
+    return err?.message || fallback;
+  };
+
   const handleGoogleSignIn = async (): Promise<{ ok: boolean; error?: string }> => {
     setFirebaseAuthError(null);
     setFirebaseAuthLoading(true);
@@ -1337,7 +1366,7 @@ export default function App() {
         await signOut(auth).catch(() => {});
         const msg =
           data?.error ||
-          'Google Sign-In is restricted exclusively to the authorized Administrator Google AI Studio account.';
+          'Google Sign-In is restricted to linked Super Admin or Admin Gmail accounts.';
         setFirebaseAuthError(msg);
         return { ok: false, error: msg };
       }
@@ -1347,7 +1376,7 @@ export default function App() {
       applyAuthenticatedSession(data.user, data.token);
       return { ok: true };
     } catch (err: any) {
-      const msg = err?.message || 'Google sign-in failed.';
+      const msg = formatGoogleAuthError(err, 'Google sign-in failed.');
       setFirebaseAuthError(msg);
       return { ok: false, error: msg };
     } finally {
@@ -1355,11 +1384,102 @@ export default function App() {
     }
   };
 
-  const handleGoogleSignOut = async () => {
+  const handleLinkAdminGoogle = async () => {
+    const token = authTokenRef.current;
+    if (!token) {
+      pushLiveNotification({
+        id: `glink_noauth_${Date.now()}`,
+        category: 'system',
+        severity: 'warning',
+        title: 'Admin Session Required',
+        message: 'Sign in as Super Admin or Admin before linking a Gmail account.',
+      });
+      return;
+    }
+    setFirebaseAuthError(null);
+    setFirebaseAuthLoading(true);
     try {
-      await signOut(auth);
+      const cred = await signInWithPopup(auth, googleAuthProvider);
+      if (!cred.user) {
+        throw new Error('Google sign-in did not return an account.');
+      }
+      const idToken = await cred.user.getIdToken();
+      const res = await fetch('/api/auth/google-admin/link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.user) {
+        await signOut(auth).catch(() => {});
+        const msg = data?.error || 'Could not link this Gmail account.';
+        setFirebaseAuthError(msg);
+        pushLiveNotification({
+          id: `glink_err_${Date.now()}`,
+          category: 'system',
+          severity: 'warning',
+          title: 'Gmail Link Failed',
+          message: msg,
+        });
+        return;
+      }
+      setAuthenticatedUser(data.user);
+      setPublicAuthConfig((prev) => ({
+        ...prev,
+        googleAdminConfigured: Boolean(data.googleAdminConfigured ?? true),
+      }));
+      pushLiveNotification({
+        id: `glink_ok_${Date.now()}`,
+        category: 'system',
+        severity: 'info',
+        title: 'Admin Gmail Linked',
+        message: `Connected ${data.googleEmail} to your Admin account.`,
+      });
+    } catch (err: any) {
+      const msg = formatGoogleAuthError(err, 'Could not link Gmail account.');
+      setFirebaseAuthError(msg);
+      pushLiveNotification({
+        id: `glink_exc_${Date.now()}`,
+        category: 'system',
+        severity: 'warning',
+        title: 'Gmail Link Failed',
+        message: msg,
+      });
+    } finally {
+      setFirebaseAuthLoading(false);
+    }
+  };
+
+  const handleUnlinkAdminGoogle = async () => {
+    const token = authTokenRef.current;
+    try {
+      if (token) {
+        const res = await fetch('/api/auth/google-admin/unlink', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data?.success && data?.user) {
+          setAuthenticatedUser(data.user);
+          setPublicAuthConfig((prev) => ({
+            ...prev,
+            googleAdminConfigured: Boolean(data.googleAdminConfigured),
+          }));
+        }
+      }
+      await signOut(auth).catch(() => {});
+      pushLiveNotification({
+        id: `gunlink_${Date.now()}`,
+        category: 'system',
+        severity: 'info',
+        title: 'Admin Gmail Unlinked',
+        message: 'Gmail unlinked. Your password login and all platform integrations remain active.',
+      });
     } catch (err) {
-      console.error('Google sign-out failed:', err);
+      console.error('Google unlink failed:', err);
     }
   };
 
@@ -1807,20 +1927,22 @@ export default function App() {
   useEffect(() => {
     if (!isLoggedIn || !authToken) return;
     let mounted = true;
-    fetch('/api/userbots', {
-      headers: { Authorization: `Bearer ${authToken}` },
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!mounted || !data) return;
-        if (Array.isArray(data.userbots) && data.userbots.length > 0) {
-          setUserbotSessions(data.userbots);
-        }
-        if (Array.isArray(data.backups)) {
-          setCampaignBackups(data.backups);
-        }
+    if (currentUser.role !== 'member') {
+      fetch('/api/userbots', {
+        headers: { Authorization: `Bearer ${authToken}` },
       })
-      .catch(() => {});
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!mounted || !data) return;
+          if (Array.isArray(data.userbots)) {
+            setUserbotSessions(data.userbots);
+          }
+          if (Array.isArray(data.backups)) {
+            setCampaignBackups(data.backups);
+          }
+        })
+        .catch(() => {});
+    }
 
     const closeSse = openAuthenticatedEventSource(
       authToken,
@@ -3096,12 +3218,14 @@ export default function App() {
       const token = authTokenRef.current;
       await Promise.allSettled([
         refreshPublicAuthConfig(),
-        fetch('/api/userbots')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (Array.isArray(data?.userbots)) setUserbotSessions(data.userbots);
-            if (Array.isArray(data?.backups)) setCampaignBackups(data.backups);
-          }),
+        token && currentUser.role !== 'member'
+          ? fetch('/api/userbots', { headers: { Authorization: `Bearer ${token}` } })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((data) => {
+                if (Array.isArray(data?.userbots)) setUserbotSessions(data.userbots);
+                if (Array.isArray(data?.backups)) setCampaignBackups(data.backups);
+              })
+          : Promise.resolve(),
         token ? fetchSharedCrmState(token, currentUser.role, canAccessContacts(currentUser)) : Promise.resolve(),
         token && canAccessBroadcast(currentUser) ? fetchOptInLeads(token) : Promise.resolve(),
         token && canAccessWebsiteSettings(currentUser) !== 'none' ? fetchServerAuditLogs(token) : Promise.resolve(),
@@ -4376,7 +4500,9 @@ export default function App() {
           defaultCountryCode: getSavedDefaultCountryCode() || undefined,
           text: text || (options?.attachment ? `[Attachment: ${options.attachment.name}]` : ''),
           ...(options?.attachment ? { attachment: options.attachment } : {}),
-          botToken: botConfig.botToken,
+          ...(botConfig.botToken && !botConfig.botToken.includes('•')
+            ? { botToken: botConfig.botToken }
+            : {}),
           moderatorId: currentUser.id,
           moderatorName: currentUser.name,
         }),
@@ -4534,7 +4660,9 @@ export default function App() {
             failedMsg.text ||
             (failedMsg.attachment ? `[Attachment: ${failedMsg.attachment.name}]` : ''),
           ...(failedMsg.attachment ? { attachment: failedMsg.attachment } : {}),
-          botToken: botConfig.botToken,
+          ...(botConfig.botToken && !botConfig.botToken.includes('•')
+            ? { botToken: botConfig.botToken }
+            : {}),
           moderatorId: currentUser.id,
           moderatorName: currentUser.name,
         }),
@@ -5309,6 +5437,81 @@ export default function App() {
     ? activeTab
     : (getDefaultTabForRole(currentUser) as TabId);
 
+  const effectiveTabRef = useRef<TabId>(effectiveTab);
+  effectiveTabRef.current = effectiveTab;
+  const prevEffectiveTabRef = useRef<TabId>(effectiveTab);
+  const [headerAutoHidden, setHeaderAutoHidden] = useState<boolean>(
+    () => effectiveTab !== 'dashboard'
+  );
+
+  // Keep Header visible on Dashboard; open without header on other tabs and slowly hide when leaving Dashboard
+  useEffect(() => {
+    if (effectiveTab === 'dashboard') {
+      setHeaderAutoHidden(false);
+      prevEffectiveTabRef.current = effectiveTab;
+      return;
+    }
+    const wasDashboard = prevEffectiveTabRef.current === 'dashboard';
+    prevEffectiveTabRef.current = effectiveTab;
+    if (wasDashboard) {
+      const hideTimer = window.setTimeout(() => setHeaderAutoHidden(true), 120);
+      return () => window.clearTimeout(hideTimer);
+    }
+    setHeaderAutoHidden(true);
+  }, [effectiveTab]);
+
+  // On non-dashboard pages: reappear after 30s idle, then smoothly hide again on any click
+  useEffect(() => {
+    if (viewMode !== 'portal' || effectiveTab === 'dashboard') return;
+
+    const IDLE_REAPPEAR_MS = 30_000;
+    let idleTimer: number | undefined;
+
+    if (headerAutoHidden) {
+      const scheduleReappear = () => {
+        if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+        idleTimer = window.setTimeout(() => {
+          if (effectiveTabRef.current !== 'dashboard') {
+            setHeaderAutoHidden(false);
+          }
+        }, IDLE_REAPPEAR_MS);
+      };
+
+      scheduleReappear();
+      const onActivity = () => scheduleReappear();
+      const activityEvents: (keyof WindowEventMap)[] = [
+        'pointerdown',
+        'keydown',
+        'mousemove',
+        'wheel',
+        'touchstart',
+        'scroll',
+      ];
+      activityEvents.forEach((evt) =>
+        window.addEventListener(evt, onActivity, { passive: true, capture: true })
+      );
+      return () => {
+        if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+        activityEvents.forEach((evt) =>
+          window.removeEventListener(evt, onActivity, { capture: true })
+        );
+      };
+    }
+
+    const onAnyClick = () => {
+      window.setTimeout(() => {
+        if (effectiveTabRef.current !== 'dashboard') {
+          setHeaderAutoHidden(true);
+        }
+      }, 0);
+    };
+    window.addEventListener('click', onAnyClick, false);
+    return () => {
+      if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+      window.removeEventListener('click', onAnyClick, false);
+    };
+  }, [viewMode, effectiveTab, headerAutoHidden]);
+
   const applyModuleRoutePath = useCallback(
     (routePath: string) => {
       const parsed = parseUrlToState(routePath);
@@ -5750,16 +5953,17 @@ export default function App() {
           }}
           firebaseUser={authReady ? firebaseUser : null}
           onGoogleSignIn={
-            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignIn : undefined
+            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleLinkAdminGoogle : undefined
           }
           onGoogleSignOut={
-            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignOut : undefined
+            currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleUnlinkAdminGoogle : undefined
           }
           onClearCache={handleClearCache}
           onOpenAppearance={() => setShowAppearanceModal(true)}
           onRefreshApp={handleRefreshApp}
           isRefreshingApp={isRefreshingApp}
           notificationBell={renderNotificationBell('header')}
+          autoHidden={headerAutoHidden}
         />
       )}
 
@@ -5786,14 +5990,15 @@ export default function App() {
               onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
               onOpenAppearance={() => setShowAppearanceModal(true)}
               onLogout={handleLogout}
+              showBrandInSidebar={headerAutoHidden}
               googleSync={googleSync}
               onTriggerGoogleSync={handleTriggerGoogleSync}
               firebaseUser={authReady ? firebaseUser : null}
               onGoogleSignIn={
-                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignIn : undefined
+                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleLinkAdminGoogle : undefined
               }
               onGoogleSignOut={
-                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleGoogleSignOut : undefined
+                currentUser.role === 'super_admin' || currentUser.role === 'admin' ? handleUnlinkAdminGoogle : undefined
               }
               onClearCache={handleClearCache}
               onRefreshApp={handleRefreshApp}

@@ -8604,7 +8604,9 @@ app.post('/api/inbox/reply', requireAuthToken, async (req: Request, res: Respons
 
   const activeBotSlotFast = multiStore.apiPool.find((s) => s.type === 'bot_api' && s.enabled && s.botToken);
   const envBotTokenFast = String(process.env.BOT_TOKEN || '').trim();
-  const useBotTokenFast = String(botToken || activeBotSlotFast?.botToken || envBotTokenFast || '').trim();
+  const rawClientBotToken = String(botToken || '').trim();
+  const safeClientBotToken = rawClientBotToken && !rawClientBotToken.includes('•') ? rawClientBotToken : '';
+  const useBotTokenFast = String(safeClientBotToken || activeBotSlotFast?.botToken || envBotTokenFast || '').trim();
   const cleanNumericUidFast = /^\d{4,}$/.test(resolvedUid) ? resolvedUid : '';
   const effectiveBotChatIdFast =
     telegramChatId ||
@@ -15828,6 +15830,7 @@ interface StoredAuthUser {
   role: AuthRole;
   status: 'approved' | 'suspended';
   googleLinked?: boolean;
+  googleEmail?: string;
   avatar: string;
   department: string;
   assignedPort: number;
@@ -16020,6 +16023,10 @@ function loadAuthStore(): AuthStoreData {
         rawAdmin.name === 'Administrator';
       const savedSalt = typeof rawAdmin.passwordSalt === 'string' ? rawAdmin.passwordSalt : '';
       const savedHash = typeof rawAdmin.passwordHash === 'string' ? rawAdmin.passwordHash : '';
+      const savedEmail = typeof rawAdmin.email === 'string' ? rawAdmin.email.trim().toLowerCase() : '';
+      const savedGoogleEmail = typeof rawAdmin.googleEmail === 'string' ? rawAdmin.googleEmail.trim().toLowerCase() : '';
+      const effectiveEmail = savedEmail || AUTHORIZED_ADMIN_EMAIL || savedGoogleEmail || '';
+      const effectiveGoogleEmail = savedGoogleEmail || AUTHORIZED_ADMIN_EMAIL || '';
       const loadedAdmin: StoredAuthUser = {
         ...defaultAdmin,
         ...rawAdmin,
@@ -16028,8 +16035,9 @@ function loadAuthStore(): AuthStoreData {
         name: isLegacyAdmin ? 'Admin4141' : rawAdmin.name || 'Admin4141',
         role: 'super_admin',
         status: 'approved',
-        googleLinked: true,
-        email: AUTHORIZED_ADMIN_EMAIL,
+        googleLinked: Boolean(effectiveGoogleEmail),
+        googleEmail: effectiveGoogleEmail || undefined,
+        email: effectiveEmail,
         permissions: { chatHistory: true },
         assignedPlatforms: [...ALL_ASSIGNABLE_PLATFORMS],
         passwordSalt: envCreds ? envCreds.salt : savedSalt,
@@ -16144,7 +16152,10 @@ function sanitizeUser(user: StoredAuthUser) {
     status: user.status,
     isOnline: isUserCurrentlyOnline(user),
     lastActiveAt: userLastActiveIso.get(user.id) || user.approvedAt || user.createdAt,
-    googleLinked: Boolean(user.googleLinked),
+    googleLinked: Boolean(
+      user.googleEmail || (user.id === 'usr_admin' && AUTHORIZED_ADMIN_EMAIL)
+    ),
+    googleEmail: user.googleEmail || (user.id === 'usr_admin' ? AUTHORIZED_ADMIN_EMAIL || undefined : undefined),
     avatar: user.avatar,
     department: user.department,
     assignedPort: user.assignedPort,
@@ -16418,12 +16429,44 @@ function requireChatHistoryToken(req: Request, res: Response, next: NextFunction
 const requireTeamManagerToken = requireAdminOrSuperAdminToken;
 const requireAdminToken = requireAdminOrSuperAdminToken;
 
+function isGoogleAdminConfigured(): boolean {
+  if (AUTHORIZED_ADMIN_EMAIL || authStore.admin.googleEmail) return true;
+  return authStore.users.some((u) => {
+    const role = normalizeUserRole(u.role);
+    return (role === 'super_admin' || role === 'admin') && u.status === 'approved' && Boolean(u.googleEmail);
+  });
+}
+
+function findGoogleAdminAccount(verifiedEmail: string): StoredAuthUser | null {
+  const clean = String(verifiedEmail || '').trim().toLowerCase();
+  if (!clean) return null;
+  const adminEmails = [
+    AUTHORIZED_ADMIN_EMAIL,
+    authStore.admin.googleEmail,
+    authStore.admin.email,
+  ]
+    .map((e) => String(e || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (adminEmails.includes(clean)) {
+    return authStore.admin;
+  }
+  const matchedAdmin = authStore.users.find((u) => {
+    const role = normalizeUserRole(u.role);
+    if (role !== 'super_admin' && role !== 'admin') return false;
+    if (u.status !== 'approved') return false;
+    const uEmail = String(u.email || '').trim().toLowerCase();
+    const uGoogle = String(u.googleEmail || '').trim().toLowerCase();
+    return (uGoogle && uGoogle === clean) || (uEmail && uEmail === clean);
+  });
+  return matchedAdmin || null;
+}
+
 // Public auth status & config (exposes no user lists or secrets)
 app.get('/api/auth/status', (_req: Request, res: Response) => {
   res.json({
     success: true,
     adminPasswordConfigured: isAdminPasswordConfigured(authStore),
-    googleAdminConfigured: Boolean(AUTHORIZED_ADMIN_EMAIL),
+    googleAdminConfigured: isGoogleAdminConfigured(),
   });
 });
 
@@ -16432,7 +16475,7 @@ app.get('/api/auth/public-config', (_req: Request, res: Response) => {
   res.json({
     success: true,
     adminPasswordConfigured: isAdminPasswordConfigured(authStore),
-    googleAdminConfigured: Boolean(AUTHORIZED_ADMIN_EMAIL),
+    googleAdminConfigured: isGoogleAdminConfigured(),
     telegramBotUsername,
     adminTelegramContact: authStore.adminTelegramContact,
   });
@@ -16600,11 +16643,17 @@ function resolveRecoverableAdminByEmail(cleanEmail: string): {
   target?: StoredAuthUser;
   role?: AuthRole;
 } {
-  if (authStore.admin.email.toLowerCase() === cleanEmail) {
+  const adminEmail = String(authStore.admin.email || '').trim().toLowerCase();
+  const adminGoogle = String(authStore.admin.googleEmail || '').trim().toLowerCase();
+  if ((adminEmail && adminEmail === cleanEmail) || (adminGoogle && adminGoogle === cleanEmail)) {
     return { status: 'eligible', target: authStore.admin, role: 'super_admin' };
   }
 
-  const matchedUser = authStore.users.find((u) => u.email.toLowerCase() === cleanEmail);
+  const matchedUser = authStore.users.find(
+    (u) =>
+      String(u.email || '').trim().toLowerCase() === cleanEmail ||
+      String(u.googleEmail || '').trim().toLowerCase() === cleanEmail
+  );
   if (matchedUser) {
     const role = normalizeUserRole(matchedUser.role);
     if (role !== 'super_admin' && role !== 'admin') {
@@ -17168,10 +17217,12 @@ app.post('/api/auth/bootstrap-admin', authRateLimiter, async (req: Request, res:
     }
 
     const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
-    if (!AUTHORIZED_ADMIN_EMAIL || !fbUser.emailVerified || verifiedEmail !== AUTHORIZED_ADMIN_EMAIL) {
+    const expectedAdminEmail = AUTHORIZED_ADMIN_EMAIL || String(authStore.admin.googleEmail || authStore.admin.email || '').trim().toLowerCase();
+    const canClaimFirstRun = !expectedAdminEmail && !isAdminPasswordConfigured(authStore);
+    if (!fbUser.emailVerified || (!canClaimFirstRun && verifiedEmail !== expectedAdminEmail)) {
       return res.status(403).json({
         success: false,
-        error: 'Only the authorized Google AI Studio Administrator account can configure Admin credentials.',
+        error: 'Only the authorized Google Administrator account can configure Admin credentials.',
       });
     }
 
@@ -17180,7 +17231,9 @@ app.post('/api/auth/bootstrap-admin', authRateLimiter, async (req: Request, res:
       ...authStore.admin,
       username: cleanUsername,
       name: String(name || authStore.admin.name || 'Admin4141').trim().slice(0, 80),
-      email: AUTHORIZED_ADMIN_EMAIL,
+      email: expectedAdminEmail || verifiedEmail,
+      googleEmail: verifiedEmail,
+      googleLinked: true,
       passwordHash: hash,
       passwordSalt: salt,
       tokenVersion: (authStore.admin.tokenVersion || 1) + 1,
@@ -17317,7 +17370,104 @@ app.post('/api/auth/login', authRateLimiter, (req: Request, res: Response) => {
   return res.status(401).json({ success: false, error: 'Invalid ID/username or password.' });
 });
 
-// Google Sign-In restricted strictly to the linked Administrator Google AI Studio account
+// Authenticated Super Admin / Admin Gmail account linking
+app.post('/api/auth/google-admin/link', requireAdminOrSuperAdminToken, async (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  const idToken = String(req.body?.idToken || '').trim();
+  if (!idToken) {
+    return res.status(400).json({ success: false, error: 'Google ID token is required to link your Gmail account.' });
+  }
+
+  const apiKey = getFirebaseWebApiKey();
+  if (!apiKey) {
+    return res.status(500).json({ success: false, error: 'Firebase configuration is missing on server.' });
+  }
+
+  try {
+    const verifyRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    const verifyJson: any = await verifyRes.json().catch(() => ({}));
+    const fbUser = verifyJson?.users?.[0];
+    if (!verifyRes.ok || !fbUser) {
+      return res.status(401).json({ success: false, error: 'Could not verify Google authentication token.' });
+    }
+
+    const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
+    if (!fbUser.emailVerified || !verifiedEmail) {
+      return res.status(403).json({
+        success: false,
+        error: 'This Gmail address is not verified by Google. Please verify your email and try again.',
+      });
+    }
+
+    const conflictWithAdmin =
+      actorUser.id !== authStore.admin.id &&
+      (String(authStore.admin.googleEmail || '').trim().toLowerCase() === verifiedEmail ||
+        String(authStore.admin.email || '').trim().toLowerCase() === verifiedEmail);
+    const conflictWithUser = authStore.users.find(
+      (u) =>
+        u.id !== actorUser.id &&
+        (String(u.googleEmail || '').trim().toLowerCase() === verifiedEmail ||
+          String(u.email || '').trim().toLowerCase() === verifiedEmail)
+    );
+    if (conflictWithAdmin || conflictWithUser) {
+      return res.status(409).json({
+        success: false,
+        error: `Gmail account (${verifiedEmail}) is already linked to another account.`,
+      });
+    }
+
+    actorUser.googleEmail = verifiedEmail;
+    actorUser.googleLinked = true;
+    if (!actorUser.email) {
+      actorUser.email = verifiedEmail;
+    }
+    saveAuthStore(authStore);
+
+    if (getEnvMapsApiKey()) {
+      autoConnectMapsForAccount({
+        email: verifiedEmail,
+        displayName: actorUser.name,
+        provider: 'gmail_oauth',
+        connectedBy: actorUser.username,
+      });
+    }
+
+    return res.json({
+      success: true,
+      googleEmail: verifiedEmail,
+      user: sanitizeUser(actorUser),
+      googleAdminConfigured: isGoogleAdminConfigured(),
+    });
+  } catch (err: any) {
+    return res.status(502).json({
+      success: false,
+      error: err?.message || 'Failed to verify Gmail account with Google identity provider.',
+    });
+  }
+});
+
+// Authenticated Super Admin / Admin Gmail account unlinking (does not affect password login or integrations)
+app.post('/api/auth/google-admin/unlink', requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+  const actorUser = (req as any).authUser as StoredAuthUser;
+  actorUser.googleEmail = undefined;
+  actorUser.googleLinked = false;
+  saveAuthStore(authStore);
+  return res.json({
+    success: true,
+    user: sanitizeUser(actorUser),
+    googleAdminConfigured: isGoogleAdminConfigured(),
+  });
+});
+
+// Google Sign-In restricted to linked Super Admin / Admin Google accounts
 app.post('/api/auth/google-admin', authRateLimiter, async (req: Request, res: Response) => {
   const idToken = String(req.body?.idToken || '').trim();
   if (!idToken) {
@@ -17346,29 +17496,37 @@ app.post('/api/auth/google-admin', authRateLimiter, async (req: Request, res: Re
     }
 
     const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
-    if (!fbUser.emailVerified || verifiedEmail !== authStore.admin.email.toLowerCase()) {
+    const matchedAdmin = fbUser.emailVerified ? findGoogleAdminAccount(verifiedEmail) : null;
+    if (!matchedAdmin) {
       return res.status(403).json({
         success: false,
-        error:
-          'Google Sign-In is restricted exclusively to the authorized Administrator Google AI Studio account. All other users must sign in with an Admin-approved Username and Password.',
+        error: isGoogleAdminConfigured()
+          ? `Gmail account (${verifiedEmail || 'unknown'}) is not linked to any Super Admin or Admin account. Sign in with your Admin password and click "Link Admin Google" to connect it.`
+          : 'No Admin Gmail account is linked yet. Sign in with your Admin Username & Password first, then click "Link Admin Google" to connect your Gmail.',
       });
     }
 
-    markUserOnline(authStore.admin.id);
+    if (!matchedAdmin.googleEmail) {
+      matchedAdmin.googleEmail = verifiedEmail;
+      matchedAdmin.googleLinked = true;
+      saveAuthStore(authStore);
+    }
+
+    markUserOnline(matchedAdmin.id);
     if (verifiedEmail && getEnvMapsApiKey()) {
       autoConnectMapsForAccount({
         email: verifiedEmail,
-        displayName: authStore.admin.name,
+        displayName: matchedAdmin.name,
         provider: 'gmail_oauth',
-        connectedBy: authStore.admin.username,
+        connectedBy: matchedAdmin.username,
       });
     }
-    const token = signAuthToken(authStore.admin);
+    const token = signAuthToken(matchedAdmin);
     setSessionCookie(req, res, token);
     return res.json({
       success: true,
       token,
-      user: sanitizeUser(authStore.admin),
+      user: sanitizeUser(matchedAdmin),
       adminPasswordConfigured: isAdminPasswordConfigured(authStore),
     });
   } catch (err: any) {
@@ -17433,10 +17591,14 @@ app.post('/api/auth/one-click-login', authRateLimiter, async (req: Request, res:
         return res.status(401).json({ success: false, error: 'Could not verify Gmail account token.' });
       }
       const verifiedEmail = String(fbUser.email || '').trim().toLowerCase();
-      const matchedAdmin = verifiedEmail === authStore.admin.email.toLowerCase() ? authStore.admin : null;
+      const matchedAdmin = findGoogleAdminAccount(verifiedEmail);
       const matchedMember = matchedAdmin
         ? null
-        : authStore.users.find((u) => u.email.toLowerCase() === verifiedEmail);
+        : authStore.users.find(
+            (u) =>
+              String(u.email || '').trim().toLowerCase() === verifiedEmail ||
+              String(u.googleEmail || '').trim().toLowerCase() === verifiedEmail
+          );
       const targetUser = matchedAdmin || matchedMember;
 
       if (!targetUser) {

@@ -90,7 +90,35 @@ export const CustomToggleSwitch: React.FC<{
   onChange: (next: boolean) => void;
   styleVariant?: ToggleStyleId;
   label?: string;
-}> = ({ checked, onChange, styleVariant, label }) => {
+  decorative?: boolean;
+}> = ({ checked, onChange, styleVariant, label, decorative = false }) => {
+  const trackClassName = `tp-toggle-track relative inline-flex h-6 w-11 shrink-0 items-center border transition-colors ${
+    decorative ? '' : 'cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500/40'
+  } ${
+    checked
+      ? 'border-transparent bg-[var(--tp-accent,#0ea5e9)]'
+      : 'border-neutral-300 dark:border-neutral-700 bg-neutral-200 dark:bg-neutral-800'
+  }`;
+  const thumb = (
+    <span
+      className={`tp-toggle-thumb inline-block h-4 w-4 transform bg-white shadow transition-transform ${
+        checked ? 'translate-x-5.5' : 'translate-x-1'
+      }`}
+    />
+  );
+
+  if (decorative) {
+    return (
+      <span
+        aria-hidden="true"
+        data-tp-toggle={styleVariant || undefined}
+        className={trackClassName}
+      >
+        {thumb}
+      </span>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -99,17 +127,9 @@ export const CustomToggleSwitch: React.FC<{
       aria-label={label || 'Toggle switch'}
       onClick={() => onChange(!checked)}
       data-tp-toggle={styleVariant || undefined}
-      className={`tp-toggle-track relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center border transition-colors focus:outline-none focus:ring-2 focus:ring-sky-500/40 ${
-        checked
-          ? 'border-transparent bg-[var(--tp-accent,#0ea5e9)]'
-          : 'border-neutral-300 dark:border-neutral-700 bg-neutral-200 dark:bg-neutral-800'
-      }`}
+      className={trackClassName}
     >
-      <span
-        className={`tp-toggle-thumb inline-block h-4 w-4 transform bg-white shadow transition-transform ${
-          checked ? 'translate-x-5.5' : 'translate-x-1'
-        }`}
-      />
+      {thumb}
     </button>
   );
 };
@@ -332,9 +352,12 @@ export const AppearanceSettingsModal: React.FC<AppearanceSettingsModalProps> = (
                           <span className="text-xs font-semibold text-neutral-900 dark:text-white">
                             {ts.label}
                           </span>
-                          <span className="pointer-events-none">
-                            <CustomToggleSwitch checked={true} onChange={() => {}} styleVariant={ts.id} />
-                          </span>
+                          <CustomToggleSwitch
+                            checked={true}
+                            onChange={() => {}}
+                            styleVariant={ts.id}
+                            decorative
+                          />
                         </div>
                         <div className="text-[10px] text-neutral-500">{ts.desc}</div>
                       </button>

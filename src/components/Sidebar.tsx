@@ -65,6 +65,7 @@ interface SidebarProps {
   onSiteLanguageChange?: (code: string) => void;
   isTranslatingSite?: boolean;
   notificationBell?: React.ReactNode;
+  showBrandInSidebar?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -90,6 +91,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSiteLanguageChange,
   isTranslatingSite = false,
   notificationBell,
+  showBrandInSidebar = false,
 }) => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -173,6 +175,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
       className={`${width ? '' : 'w-64 '}flex-shrink-0 min-h-0 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex flex-col justify-between select-none transition-[width] duration-75 relative z-30`}
     >
       <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1">
+        {/* Compact Top Title shown above the Admin Console bar when the main Header fades out */}
+        <div
+          aria-hidden={!showBrandInSidebar}
+          className={`overflow-hidden transition-[max-height,opacity,margin,padding] duration-700 ease-in-out ${
+            showBrandInSidebar
+              ? 'max-h-20 opacity-100 mb-3 pb-3 border-b border-neutral-200 dark:border-neutral-800'
+              : 'max-h-0 opacity-0 mb-0 pb-0 border-b-0 pointer-events-none'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (canAccessWorkspaceTab(currentUser, 'dashboard')) onSelectTab('dashboard');
+            }}
+            title="Go to Dashboard"
+            className="w-full flex items-center gap-2.5 px-2 text-left rounded-lg hover:bg-neutral-100/70 dark:hover:bg-neutral-900/60 py-1 transition-colors"
+          >
+            <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-gradient-to-br from-sky-400 to-sky-600 text-white shadow-sm shadow-sky-500/20 shrink-0">
+              <Send className="w-4 h-4 -rotate-12 translate-x-0.5" />
+            </div>
+            <div className="min-w-0 whitespace-nowrap">
+              <div className="font-['Space_Grotesk',sans-serif] font-bold text-base tracking-[0.1em] leading-none text-neutral-900 dark:text-white truncate">
+                TELEPLUSE
+              </div>
+              <div className="mt-1 flex items-center gap-1 font-['Plus_Jakarta_Sans',sans-serif] text-[10px] font-medium tracking-[0.04em] text-neutral-500 dark:text-neutral-400 truncate">
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                <span className="truncate">Multi CRM Enterprise</span>
+              </div>
+            </div>
+          </button>
+        </div>
+
         <div className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-neutral-400 dark:text-neutral-500 uppercase">
           {roleTitle}
         </div>
@@ -235,22 +269,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="space-y-2 pb-2 border-b border-neutral-200 dark:border-neutral-800">
             {/* Link Admin Google / Linked Badge (Super Admin & Admin) */}
             {(currentUser.role === 'super_admin' || currentUser.role === 'admin') &&
-              (firebaseUser ? (
+              (currentUser.googleLinked && (currentUser.googleEmail || firebaseUser?.email) ? (
                 <button
                   type="button"
                   onClick={onGoogleSignOut}
-                  title={`Linked Google AI Studio Admin: ${firebaseUser.email || firebaseUser.displayName || 'Connected'} (click to unlink)`}
+                  title={`Linked Admin Gmail: ${currentUser.googleEmail || firebaseUser?.email || 'Connected'} (click to unlink)`}
                   className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span className="truncate">{firebaseUser.email || 'Admin Google Linked'}</span>
+                  <span className="truncate">{currentUser.googleEmail || firebaseUser?.email || 'Admin Google Linked'}</span>
                 </button>
               ) : (
                 onGoogleSignIn && (
                   <button
                     type="button"
                     onClick={onGoogleSignIn}
-                    title="Link authorized Google AI Studio Admin account for workspace sync"
+                    title="Link your verified Gmail account to this Admin profile"
                     className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors whitespace-nowrap"
                   >
                     <User className="w-3.5 h-3.5 text-amber-500 shrink-0" />

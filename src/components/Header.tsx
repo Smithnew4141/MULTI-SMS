@@ -46,6 +46,7 @@ interface HeaderProps {
   onRefreshApp?: () => Promise<void> | void;
   isRefreshingApp?: boolean;
   notificationBell?: React.ReactNode;
+  autoHidden?: boolean;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -75,6 +76,7 @@ export const Header: React.FC<HeaderProps> = ({
   onRefreshApp,
   isRefreshingApp = false,
   notificationBell,
+  autoHidden = false,
 }) => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
@@ -114,7 +116,15 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-2.5 transition-colors">
+    <div
+      aria-hidden={autoHidden}
+      className={`shrink-0 relative z-40 overflow-hidden transition-[max-height,opacity,transform] duration-700 ease-in-out ${
+        autoHidden
+          ? 'max-h-0 opacity-0 -translate-y-4 pointer-events-none'
+          : 'max-h-28 opacity-100 translate-y-0'
+      }`}
+    >
+      <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-2.5 transition-colors">
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
         {/* Left: Quick switcher (Website vs Admin Portal) */}
         <div className="flex items-center justify-start min-w-0">
@@ -269,6 +279,7 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
       </div>
-    </header>
+      </header>
+    </div>
   );
 };
