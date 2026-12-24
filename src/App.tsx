@@ -29,6 +29,10 @@ import type {
   UpdateAdminCredentialsPayload,
 } from './components/RoleManagementView';
 import { NotificationBell } from './components/NotificationBell';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { UndoToastHost, UndoToastItem } from './components/UndoToastHost';
+import { HealthAlertBanner } from './components/HealthAlertBanner';
+import { MobileBottomNav } from './components/MobileBottomNav';
 
 const CampaignManager = lazy(() =>
   import('./components/CampaignManager').then((m) => ({ default: m.CampaignManager }))
@@ -512,6 +516,55 @@ export default function App() {
     } catch {}
   }, [telethonTargets]);
   const [pendingBroadcastImport, setPendingBroadcastImport] = useState<BroadcastImportPayload | null>(null);
+  const [broadcastQueueContactIds, setBroadcastQueueContactIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('telepulse_broadcast_queue_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return Array.from(new Set(parsed.map(String).filter(Boolean)));
+      }
+    } catch {}
+    return [];
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('telepulse_broadcast_queue_v1', JSON.stringify(broadcastQueueContactIds));
+    } catch {}
+  }, [broadcastQueueContactIds]);
+  const [broadcastCampaignMap, setBroadcastCampaignMap] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem('telepulse_broadcast_campaign_map_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const broadcastCampaignMapRef = useRef<Record<string, string[]>>(broadcastCampaignMap);
+  useEffect(() => {
+    broadcastCampaignMapRef.current = broadcastCampaignMap;
+    try {
+      localStorage.setItem('telepulse_broadcast_campaign_map_v1', JSON.stringify(broadcastCampaignMap));
+    } catch {}
+  }, [broadcastCampaignMap]);
+  const [broadcastCompletionNotice, setBroadcastCompletionNotice] = useState<string | null>(null);
+
+  const handleAddToBroadcastQueue = useCallback((ids: string[]) => {
+    const clean = Array.from(new Set(ids.map(String).filter(Boolean)));
+    if (clean.length === 0) return;
+    setBroadcastQueueContactIds((prev) => Array.from(new Set([...prev, ...clean])));
+  }, []);
+
+  const handleRemoveFromBroadcastQueue = useCallback((ids: string[]) => {
+    const removeSet = new Set(ids.map(String).filter(Boolean));
+    if (removeSet.size === 0) return;
+    setBroadcastQueueContactIds((prev) => prev.filter((id) => !removeSet.has(id)));
+  }, []);
+
+  const handleClearBroadcastQueue = useCallback(() => {
+    setBroadcastQueueContactIds([]);
+  }, []);
   const [integrationsRouting, setIntegrationsRouting] = useState<IntegrationsRouteState | null>(
     initialParsedRoute.integrations || null
   );
@@ -630,6 +683,81 @@ export default function App() {
   const notifDesktopRef = useRef(notifDesktopEnabled);
   notifDesktopRef.current = notifDesktopEnabled;
   const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [undoItems, setUndoItems] = useState<UndoToastItem[]>([]);
+  const undoTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingUndoDeletesRef = useRef<Map<string, UndoToastItem>>(new Map());
+
+  const enqueueUndoDelete = useCallback(
+    (payload: { label: string; detail?: string; onUndo: () => void; onCommit: () => void }) => {
+      const id = `undo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const durationMs = 5000;
+      const item: UndoToastItem = {
+        id,
+        label: payload.label,
+        detail: payload.detail,
+        createdAt: Date.now(),
+        durationMs,
+        onUndo: payload.onUndo,
+        onCommit: payload.onCommit,
+      };
+      pendingUndoDeletesRef.current.set(id, item);
+      setUndoItems((prev) => [...prev.slice(-2), item]);
+      const timer = window.setTimeout(() => {
+        undoTimersRef.current.delete(id);
+        const pending = pendingUndoDeletesRef.current.get(id);
+        pendingUndoDeletesRef.current.delete(id);
+        setUndoItems((prev) => prev.filter((x) => x.id !== id));
+        if (pending) pending.onCommit();
+      }, durationMs);
+      undoTimersRef.current.set(id, timer);
+    },
+    []
+  );
+
+  const handleUndoToast = useCallback((id: string) => {
+    const timer = undoTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      undoTimersRef.current.delete(id);
+    }
+    const pending = pendingUndoDeletesRef.current.get(id);
+    pendingUndoDeletesRef.current.delete(id);
+    setUndoItems((prev) => prev.filter((x) => x.id !== id));
+    if (pending) pending.onUndo();
+  }, []);
+
+  const handleDismissUndoToast = useCallback((id: string) => {
+    const timer = undoTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      undoTimersRef.current.delete(id);
+    }
+    const pending = pendingUndoDeletesRef.current.get(id);
+    pendingUndoDeletesRef.current.delete(id);
+    setUndoItems((prev) => prev.filter((x) => x.id !== id));
+    if (pending) pending.onCommit();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      undoTimersRef.current.forEach((t) => window.clearTimeout(t));
+      undoTimersRef.current.clear();
+    };
+  }, []);
 
   // Core Data
   const [contacts, setContacts] = useState<Contact[]>(() => storageService.getContacts());
@@ -1017,15 +1145,17 @@ export default function App() {
       return;
     }
     const intervalId = window.setInterval(() => {
+      if (document.hidden) return;
       void fetchAdminUsers(authTokenRef.current, true);
     }, 25000);
     return () => window.clearInterval(intervalId);
   }, [isLoggedIn, authenticatedUser?.role, authToken]);
 
-  // Keep user Online/Offline presence active via heartbeat every 20s
+  // Keep user Online/Offline presence active via heartbeat every 20s (paused when tab hidden)
   useEffect(() => {
     if (!isLoggedIn || !authToken) return;
     const sendHeartbeat = () => {
+      if (document.hidden) return;
       const token = authTokenRef.current;
       if (!token) return;
       void fetch('/api/auth/heartbeat', {
@@ -1033,9 +1163,16 @@ export default function App() {
         headers: { Authorization: `Bearer ${token}` },
       }).catch(() => {});
     };
+    const handleVisibility = () => {
+      if (!document.hidden) sendHeartbeat();
+    };
     sendHeartbeat();
     const timer = window.setInterval(sendHeartbeat, 20000);
-    return () => window.clearInterval(timer);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isLoggedIn, authToken]);
 
   const syncContactsToServer = async (nextContacts: Contact[]) => {
@@ -2200,12 +2337,29 @@ export default function App() {
         setCampaigns((prev) =>
           prev.map((c) => (c.id === campaignId ? { ...c, status: 'completed' } : c))
         );
+        const mappedIds = broadcastCampaignMapRef.current[campaignId];
+        if (Array.isArray(mappedIds) && mappedIds.length > 0) {
+          const removeSet = new Set(mappedIds.map(String));
+          setBroadcastQueueContactIds((prev) => prev.filter((id) => !removeSet.has(id)));
+          setBroadcastCampaignMap((prev) => {
+            if (!(campaignId in prev)) return prev;
+            const next = { ...prev };
+            delete next[campaignId];
+            return next;
+          });
+          setBroadcastCompletionNotice(
+            `Broadcast completed! ${mappedIds.length} contact(s) cleared from Broadcast Contact List. They remain safely saved in Contact Management.`
+          );
+        }
         pushLiveNotification({
           id: `live_cmp_done_${campaignId}`,
           category: 'campaign',
           severity: 'success',
           title: 'Campaign Broadcast Completed',
-          message: `Campaign ${campaignId} finished dispatching.`,
+          message:
+            Array.isArray(mappedIds) && mappedIds.length > 0
+              ? `Campaign ${campaignId} finished. ${mappedIds.length} contact(s) cleared from Broadcast (kept in Contact Management).`
+              : `Campaign ${campaignId} finished dispatching.`,
           targetTab: 'campaigns',
         });
       } catch {}
@@ -2657,7 +2811,7 @@ export default function App() {
               setModeratorRouting((prevCfg) => ({ ...prevCfg, lastRoundRobinIndex: idx + 1 }));
             }
           }
-          if (!matched.initialSessionId || autoModId || payload.platform || matched.isArchived) {
+          if (!matched.initialSessionId || autoModId || payload.platform || matched.isArchived || payload.contact?.avatarUrl) {
             setContacts((prev) =>
               prev.map((c) =>
                 c.id === matched!.id
@@ -2668,6 +2822,12 @@ export default function App() {
                       platform: c.platform || payload.platform,
                       initialSessionId: c.initialSessionId || payload.sessionId,
                       assignedModeratorId: c.assignedModeratorId || autoModId,
+                      ...(payload.contact?.avatarUrl && payload.contact.avatarUrl !== c.avatarUrl
+                        ? {
+                            avatarUrl: payload.contact.avatarUrl,
+                            avatarUpdatedAt: payload.contact.avatarUpdatedAt || new Date().toISOString(),
+                          }
+                        : {}),
                     }
                   : c
               )
@@ -2677,11 +2837,41 @@ export default function App() {
       } catch {}
     });
 
+    evtSource.addEventListener('contact:avatar_updated', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent).data || '{}') as {
+          contactId?: string;
+          avatarUrl?: string;
+          avatarUpdatedAt?: string;
+        };
+        if (!data.contactId || !data.avatarUrl) return;
+        setContacts((prev) =>
+          prev.map((c) =>
+            c.id === data.contactId && c.avatarUrl !== data.avatarUrl
+              ? {
+                  ...c,
+                  avatarUrl: data.avatarUrl,
+                  avatarUpdatedAt: data.avatarUpdatedAt || new Date().toISOString(),
+                }
+              : c
+          )
+        );
+      } catch {}
+    });
+
       },
       {
         onOpen: () => {
           if (authTokenRef.current) {
             void fetchSharedCrmState(authTokenRef.current, currentUserRef.current?.role, false);
+            void fetch('/api/contacts/avatars/refresh', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authTokenRef.current}`,
+              },
+              body: JSON.stringify({ limit: 35 }),
+            }).catch(() => {});
           }
         },
       }
@@ -3312,50 +3502,81 @@ export default function App() {
   ): Promise<{ ok: boolean; error?: string }> => {
     const token = authTokenRef.current;
     if (!token || !contactId) return { ok: false, error: 'Authentication required.' };
-    try {
-      const res = await fetch(
-        `/api/crm/threads/${encodeURIComponent(contactId)}?deleteContact=${deleteContact ? 'true' : 'false'}`,
-        {
-          method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success) {
-        return { ok: false, error: data?.error || 'Could not delete conversation.' };
+    const prevContactsSnapshot = contactsRef.current;
+    const prevChatsSnapshot = chatsRef.current;
+    const prevSelectedId = selectedChatContactIdRef.current;
+    const targetContact = prevContactsSnapshot.find((c) => c.id === contactId);
+    const deletedMsgIds = (prevChatsSnapshot[contactId] || []).map((m) => m.id);
+
+    setChats((prev) => {
+      const next = { ...prev };
+      delete next[contactId];
+      return next;
+    });
+    if (deleteContact) {
+      setContacts((prev) => prev.filter((c) => c.id !== contactId));
+      if (selectedChatContactIdRef.current === contactId) {
+        setSelectedChatContactId('');
       }
-      const deletedMsgIds = (chatsRef.current[contactId] || []).map((m) => m.id);
-      setChats((prev) => {
-        const next = { ...prev };
-        delete next[contactId];
-        return next;
-      });
-      if (deleteContact) {
-        markContactsDeletedLocally([contactId]);
-        setContacts((prev) => prev.filter((c) => c.id !== contactId));
-        if (selectedChatContactIdRef.current === contactId) {
-          setSelectedChatContactId('');
-        }
-        if (firebaseUidRef.current) {
-          void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, contactId);
-        }
-      }
-      if (firebaseUidRef.current && deletedMsgIds.length > 0) {
-        void firestoreSync.deleteChatMessagesFromFirestore(firebaseUidRef.current, deletedMsgIds);
-      }
-      storageService.logAction(
-        deleteContact ? 'CHAT_AND_CONTACT_DELETED' : 'CHAT_THREAD_DELETED',
-        'Live Chat',
-        deleteContact
-          ? `Deleted conversation and contact (${contactId}).`
-          : `Cleared conversation thread (${deletedMsgIds.length} message(s)) for contact (${contactId}).`,
-        currentUserRef.current || currentUser
-      );
-      setAuditLogs(storageService.getAuditLogs());
-      return { ok: true };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || 'Network error while deleting chat.' };
     }
+
+    const commitThreadDelete = async () => {
+      try {
+        const res = await fetch(
+          `/api/crm/threads/${encodeURIComponent(contactId)}?deleteContact=${deleteContact ? 'true' : 'false'}`,
+          {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) {
+          setChats(prevChatsSnapshot);
+          if (deleteContact) setContacts(prevContactsSnapshot);
+          return;
+        }
+        if (deleteContact) {
+          markContactsDeletedLocally([contactId]);
+          if (firebaseUidRef.current) {
+            void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, contactId);
+          }
+        }
+        if (firebaseUidRef.current && deletedMsgIds.length > 0) {
+          void firestoreSync.deleteChatMessagesFromFirestore(firebaseUidRef.current, deletedMsgIds);
+        }
+        storageService.logAction(
+          deleteContact ? 'CHAT_AND_CONTACT_DELETED' : 'CHAT_THREAD_DELETED',
+          'Live Chat',
+          deleteContact
+            ? `Deleted conversation and contact (${contactId}).`
+            : `Cleared conversation thread (${deletedMsgIds.length} message(s)) for contact (${contactId}).`,
+          currentUserRef.current || currentUser
+        );
+        setAuditLogs(storageService.getAuditLogs());
+      } catch {
+        // restore on hard network failure
+        setChats(prevChatsSnapshot);
+        if (deleteContact) setContacts(prevContactsSnapshot);
+      }
+    };
+
+    enqueueUndoDelete({
+      label: deleteContact
+        ? `Deleted "${targetContact?.name || 'Contact'}" & chat`
+        : `Cleared chat with "${targetContact?.name || 'Contact'}"`,
+      detail: 'Click Undo within 5s to restore',
+      onUndo: () => {
+        setChats((prev) => ({ ...prev, ...(contactId in prevChatsSnapshot ? { [contactId]: prevChatsSnapshot[contactId] } : {}) }));
+        if (deleteContact) {
+          setContacts(prevContactsSnapshot);
+          setSelectedChatContactId(prevSelectedId);
+        }
+      },
+      onCommit: () => {
+        void commitThreadDelete();
+      },
+    });
+    return { ok: true };
   };
 
   const canAssignContacts = canAssignContactsToTeam(currentUser);
@@ -3450,10 +3671,12 @@ export default function App() {
 
   const handleDeleteContact = (id: string) => {
     if (!canAssignContacts || !id) return;
-    markContactsDeletedLocally([id]);
-    const nextContacts = contactsRef.current.filter((c) => c.id !== id);
+    const prevContactsSnapshot = contactsRef.current;
+    const prevChatsSnapshot = chatsRef.current;
+    const prevSelectedId = selectedChatContactIdRef.current;
+    const targetContact = prevContactsSnapshot.find((c) => c.id === id);
+    const nextContacts = prevContactsSnapshot.filter((c) => c.id !== id);
     setContacts(nextContacts);
-    // Permanently remove this contact's conversation from Live Chat state too
     setChats((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -3463,37 +3686,54 @@ export default function App() {
     if (selectedChatContactIdRef.current === id) {
       setSelectedChatContactId(nextContacts[0]?.id || '');
     }
-    const token = authTokenRef.current;
-    if (token) {
-      void fetch(`/api/crm/threads/${encodeURIComponent(id)}?deleteContact=true`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {
-        void syncContactsToServer(nextContacts);
-      });
-    } else {
-      void syncContactsToServer(nextContacts);
-    }
-    if (firebaseUidRef.current) {
-      void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, id);
-    }
-    storageService.logAction(
-      'CONTACT_DELETED',
-      'CRM Engine',
-      `Permanently deleted contact (${id}) and its Live Chat thread.`,
-      currentUser
-    );
-    setAuditLogs(storageService.getAuditLogs());
+
+    enqueueUndoDelete({
+      label: `Deleted "${targetContact?.name || 'Contact'}"`,
+      detail: 'Click Undo within 5s to restore contact & chat',
+      onUndo: () => {
+        setContacts(prevContactsSnapshot);
+        if (id in prevChatsSnapshot) {
+          setChats((prev) => ({ ...prev, [id]: prevChatsSnapshot[id] }));
+        }
+        setSelectedChatContactId(prevSelectedId);
+      },
+      onCommit: () => {
+        markContactsDeletedLocally([id]);
+        const latestContacts = contactsRef.current.filter((c) => c.id !== id);
+        const token = authTokenRef.current;
+        if (token) {
+          void fetch(`/api/crm/threads/${encodeURIComponent(id)}?deleteContact=true`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          }).catch(() => {
+            void syncContactsToServer(latestContacts);
+          });
+        } else {
+          void syncContactsToServer(latestContacts);
+        }
+        if (firebaseUidRef.current) {
+          void firestoreSync.deleteContactFromFirestore(firebaseUidRef.current, id);
+        }
+        storageService.logAction(
+          'CONTACT_DELETED',
+          'CRM Engine',
+          `Permanently deleted contact (${id}) and its Live Chat thread.`,
+          currentUser
+        );
+        setAuditLogs(storageService.getAuditLogs());
+      },
+    });
   };
 
   const handleDeleteSelectedContacts = (ids: string[]) => {
     if (!canAssignContacts || !Array.isArray(ids) || ids.length === 0) return;
     const cleanIds = Array.from(new Set(ids.filter(Boolean)));
     const idSet = new Set(cleanIds);
-    markContactsDeletedLocally(cleanIds);
-    const nextContacts = contactsRef.current.filter((c) => !idSet.has(c.id));
+    const prevContactsSnapshot = contactsRef.current;
+    const prevChatsSnapshot = chatsRef.current;
+    const prevSelectedId = selectedChatContactIdRef.current;
+    const nextContacts = prevContactsSnapshot.filter((c) => !idSet.has(c.id));
     setContacts(nextContacts);
-    // Permanently remove all corresponding Live Chat threads
     setChats((prev) => {
       const next = { ...prev };
       let changed = false;
@@ -3508,34 +3748,54 @@ export default function App() {
     if (idSet.has(selectedChatContactIdRef.current)) {
       setSelectedChatContactId(nextContacts[0]?.id || '');
     }
-    const token = authTokenRef.current;
-    if (token) {
-      void fetch('/api/crm/contacts/delete-bulk', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ contactIds: cleanIds }),
-      }).catch(() => {
-        void syncContactsToServer(nextContacts);
-      });
-    } else {
-      void syncContactsToServer(nextContacts);
-    }
-    if (firebaseUidRef.current) {
-      const uid = firebaseUidRef.current;
-      cleanIds.forEach((cid) => {
-        void firestoreSync.deleteContactFromFirestore(uid, cid);
-      });
-    }
-    storageService.logAction(
-      'CONTACTS_SELECTED_DELETED',
-      'CRM Engine',
-      `Permanently deleted ${cleanIds.length} selected contact(s) and their Live Chat threads.`,
-      currentUser
-    );
-    setAuditLogs(storageService.getAuditLogs());
+
+    enqueueUndoDelete({
+      label: `Deleted ${cleanIds.length} selected contact(s)`,
+      detail: 'Click Undo within 5s to restore contacts & chats',
+      onUndo: () => {
+        setContacts(prevContactsSnapshot);
+        setChats((prev) => {
+          const restored = { ...prev };
+          cleanIds.forEach((cid) => {
+            if (cid in prevChatsSnapshot) restored[cid] = prevChatsSnapshot[cid];
+          });
+          return restored;
+        });
+        setSelectedChatContactId(prevSelectedId);
+      },
+      onCommit: () => {
+        markContactsDeletedLocally(cleanIds);
+        const latestContacts = contactsRef.current.filter((c) => !idSet.has(c.id));
+        const token = authTokenRef.current;
+        if (token) {
+          void fetch('/api/crm/contacts/delete-bulk', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ contactIds: cleanIds }),
+          }).catch(() => {
+            void syncContactsToServer(latestContacts);
+          });
+        } else {
+          void syncContactsToServer(latestContacts);
+        }
+        if (firebaseUidRef.current) {
+          const uid = firebaseUidRef.current;
+          cleanIds.forEach((cid) => {
+            void firestoreSync.deleteContactFromFirestore(uid, cid);
+          });
+        }
+        storageService.logAction(
+          'CONTACTS_SELECTED_DELETED',
+          'CRM Engine',
+          `Permanently deleted ${cleanIds.length} selected contact(s) and their Live Chat threads.`,
+          currentUser
+        );
+        setAuditLogs(storageService.getAuditLogs());
+      },
+    });
   };
 
   const handleDeduplicateContacts = async (
@@ -3924,6 +4184,9 @@ export default function App() {
     sourceLabel: string;
   }) => {
     const resolvedIds = handleBulkAddContacts(payload.contacts);
+    if (resolvedIds.length > 0) {
+      handleAddToBroadcastQueue(resolvedIds);
+    }
     setPendingBroadcastImport({
       nonce: Date.now(),
       sourceLabel: payload.sourceLabel,
@@ -3942,6 +4205,7 @@ export default function App() {
       sourceLabel: `Contact Management (${selectedContacts.length} selected)`,
     });
     if (!payload) return;
+    handleAddToBroadcastQueue(payload.contactIds);
     setPendingBroadcastImport(payload);
     if (canAccessTab('campaigns')) {
       setActiveTab('campaigns');
@@ -4011,6 +4275,15 @@ export default function App() {
     };
 
     setCampaigns((prev) => [newCamp, ...prev]);
+    if (campData.clearFromBroadcastOnComplete) {
+      const queuedIdsForCamp = targetPool.map((c) => c.id).filter(Boolean);
+      if (queuedIdsForCamp.length > 0) {
+        setBroadcastCampaignMap((prev) => ({
+          ...prev,
+          [campaignId]: queuedIdsForCamp,
+        }));
+      }
+    }
     if (firebaseUidRef.current) {
       void firestoreSync.saveCampaignToFirestore(firebaseUidRef.current, newCamp);
     }
@@ -4026,6 +4299,9 @@ export default function App() {
             campaignId,
             campaignName: newCamp.name,
             messageText: newCamp.messageText,
+            messageVariants: Array.isArray(campData.messageVariants)
+              ? campData.messageVariants
+              : undefined,
             recipients: targetPool,
             sessionIds: campData.assignedSessionIds,
             sendingEngine: campData.sendingEngine || 'mtproto',
@@ -4373,6 +4649,12 @@ export default function App() {
 
   const handleDeleteCampaign = (id: string) => {
     setCampaigns((prev) => prev.filter((c) => c.id !== id));
+    setBroadcastCampaignMap((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     if (firebaseUidRef.current) {
       void firestoreSync.deleteCampaignFromFirestore(firebaseUidRef.current, id);
     }
@@ -6012,6 +6294,7 @@ export default function App() {
           isRefreshingApp={isRefreshingApp}
           notificationBell={renderNotificationBell('header')}
           autoHidden={headerAutoHidden}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         />
       )}
 
@@ -6112,6 +6395,21 @@ export default function App() {
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+          )}
+
+          {/* Automated Connection Health Alert Banner (Userbots, Bots, Omnichannel, Proxies) */}
+          {!isMemberLockedFullScreen && (
+            <HealthAlertBanner
+              authToken={authToken}
+              userbotSessions={userbotSessions}
+              canManageIntegrations={canAccessTab('integrations')}
+              onOpenIntegrations={() => {
+                if (canAccessTab('integrations')) setActiveTab('integrations');
+              }}
+              onRefreshState={() => {
+                void handleRefreshApp();
+              }}
+            />
           )}
 
           {/* Main Dashboard Workspace Controls: Hidden on Live Chat (merged into Live Chat bar) and Member locked full-screen chat mode */}
@@ -6438,6 +6736,12 @@ export default function App() {
                 onAddContactsToCrm={handleBulkAddContacts}
                 pendingBroadcastImport={pendingBroadcastImport}
                 onConsumePendingBroadcastImport={() => setPendingBroadcastImport(null)}
+                broadcastQueueContactIds={broadcastQueueContactIds}
+                onAddToBroadcastQueue={handleAddToBroadcastQueue}
+                onRemoveFromBroadcastQueue={handleRemoveFromBroadcastQueue}
+                onClearBroadcastQueue={handleClearBroadcastQueue}
+                broadcastCompletionNotice={broadcastCompletionNotice}
+                onDismissBroadcastCompletionNotice={() => setBroadcastCompletionNotice(null)}
                 onCrmSyncedFromServer={(payload) => {
                   if (Array.isArray(payload.contacts)) {
                     setContacts((prev) => mergeContactLists(prev, payload.contacts!));
@@ -6619,6 +6923,7 @@ export default function App() {
                 onSendToBroadcast={handleSendContactsToBroadcast}
                 onSendToCampaign={handleSendContactsToCampaign}
                 onSendToTelethonEngine={handleAddTargetsToTelethon}
+                onScheduleUndo={enqueueUndoDelete}
               />
             )}
 
@@ -6744,6 +7049,55 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      {/* Mobile Bottom Navigation (visible below md breakpoint, hidden for member role) */}
+      {!hideWorkspaceChrome && (
+        <MobileBottomNav
+          activeTab={effectiveTab}
+          onSelectTab={(tab) => {
+            if (canAccessTab(tab)) setActiveTab(tab);
+          }}
+          currentUser={currentUser}
+          unreadChatCount={
+            contacts.filter(
+              (c) =>
+                !c.isArchived &&
+                (chats[c.id] || []).some((m) => m.sender === 'contact' && m.status !== 'read')
+            ).length
+          }
+          activeCampaignCount={campaigns.filter((c) => c.status === 'running').length}
+        />
+      )}
+
+      {/* 5-Second Undo Toast Stack for accidental deletions */}
+      <UndoToastHost
+        items={undoItems}
+        onUndo={handleUndoToast}
+        onDismiss={handleDismissUndoToast}
+      />
+
+      {/* Global Search & Command Palette (Ctrl+K / Cmd+K) */}
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        currentUser={currentUser}
+        contacts={contacts}
+        campaigns={campaigns}
+        chatsCountByContact={Object.fromEntries(
+          Object.entries(chats).map(([cid, list]) => [cid, list.length])
+        )}
+        theme={theme}
+        onSelectTab={(tab) => {
+          if (canAccessTab(tab)) setActiveTab(tab);
+        }}
+        onOpenChat={(contactId) => {
+          setSelectedChatContactId(contactId);
+          if (canAccessTab('live_chat')) setActiveTab('live_chat');
+        }}
+        onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onOpenAppearance={() => setShowAppearanceModal(true)}
+        onClearCache={() => void handleClearCache()}
+      />
 
       {/* Top-Center Live Notification Popup */}
       {toastNotification && (

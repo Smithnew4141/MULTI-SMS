@@ -9,11 +9,12 @@ import {
   LogOut,
   Trash2,
   SlidersHorizontal,
+  Search,
 } from 'lucide-react';
-import { UserAccount, UserRole, GoogleContactsSync, TelegramBotConfig } from '../types';
+import { UserAccount, GoogleContactsSync, TelegramBotConfig } from '../types';
 import { translations, SupportedLanguage } from '../translations';
 import { LanguageSelector } from './LanguageSelector';
-import { ROLE_LABELS } from '../utils/rbac';
+import { ROLE_LABELS, getRoleBadgeStyle } from '../utils/rbac';
 
 interface HeaderProps {
   currentUser: UserAccount;
@@ -47,6 +48,7 @@ interface HeaderProps {
   isRefreshingApp?: boolean;
   notificationBell?: React.ReactNode;
   autoHidden?: boolean;
+  onOpenCommandPalette?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -77,6 +79,7 @@ export const Header: React.FC<HeaderProps> = ({
   isRefreshingApp = false,
   notificationBell,
   autoHidden = false,
+  onOpenCommandPalette,
 }) => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
@@ -101,20 +104,6 @@ export const Header: React.FC<HeaderProps> = ({
 
   const t = translations.en;
 
-  const getRoleBadgeStyle = (role: UserRole) => {
-    switch (role) {
-      case 'super_admin':
-      case 'admin':
-        return 'text-amber-500 dark:text-amber-400 font-semibold';
-      case 'moderator':
-        return 'text-purple-500 dark:text-purple-400 font-semibold';
-      case 'editor':
-        return 'text-cyan-500 dark:text-cyan-400 font-semibold';
-      case 'member':
-        return 'text-emerald-500 dark:text-emerald-400 font-semibold';
-    }
-  };
-
   return (
     <div
       aria-hidden={autoHidden}
@@ -126,8 +115,8 @@ export const Header: React.FC<HeaderProps> = ({
     >
       <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-3 transition-colors">
       <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
-        {/* Left: Quick switcher (Website vs Admin Portal) */}
-        <div className="flex items-center justify-start min-w-0">
+        {/* Left: Quick switcher (Website vs Admin Portal) + Global Search */}
+        <div className="flex items-center justify-start gap-2 min-w-0">
           <button
             onClick={onToggleViewMode}
             className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border transition-all whitespace-nowrap ${
@@ -139,6 +128,20 @@ export const Header: React.FC<HeaderProps> = ({
             <Globe2 className="w-3.5 h-3.5 shrink-0" />
             <span>{viewMode === 'website' ? t.adminPortal : t.websiteView}</span>
           </button>
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title="Global Search (Ctrl+K / Cmd+K)"
+              className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-900/70 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:border-sky-500/50 transition-all whitespace-nowrap shrink-0"
+            >
+              <Search className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+              <span className="hidden lg:inline">Search...</span>
+              <kbd className="hidden xl:inline-flex items-center px-1 py-0.2 rounded border border-neutral-300 dark:border-neutral-700 text-[10px] font-mono leading-tight text-neutral-400">
+                Ctrl+K
+              </kbd>
+            </button>
+          )}
         </div>
 
         {/* Center: Enlarged Brand Logo with Space Grotesk Wordmark */}

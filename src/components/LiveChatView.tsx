@@ -65,6 +65,7 @@ import {
   Users,
   Shuffle,
 } from 'lucide-react';
+import { ContactAvatar } from './ContactAvatar';
 import {
   AutoCachePreferences,
   AutoChatSyncPreferences,
@@ -72,6 +73,7 @@ import {
 import {
   deduplicateMessageList,
   deriveRealNameFromContact,
+  isContactChannelActive,
   resolveCountryFromPhone,
 } from '../utils/customerIdentity';
 import { DeleteThreadModal } from './livechat/DeleteThreadModal';
@@ -489,6 +491,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     }
   });
   const [isDraggingSplit, setIsDraggingSplit] = useState<'routing' | 'inbox' | null>(null);
+  const [mobileShowChat, setMobileShowChat] = useState<boolean>(false);
   const chatShellRef = useRef<HTMLDivElement>(null);
 
   // Contacts are pre-scoped securely by /api/crm/state for all 5 roles
@@ -795,12 +798,6 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
     return manualUnreadMap[contactId] ? 1 : 0;
   };
 
-  const isContactChannelActive = (c: Contact): boolean => {
-    if (c.channelStatus === 'active') return true;
-    if (c.channelStatus === 'inactive') return false;
-    return c.telegramStatus === 'active';
-  };
-
   const isThreadInactive = (c: Contact) =>
     !isContactArchived(c) &&
     (!isContactChannelActive(c) ||
@@ -808,11 +805,36 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
       c.optInStatus === 'opted_out' ||
       c.optInStatus === 'dnc_suppressed');
 
-  const archivedContacts = roleScopedContacts.filter(isContactArchived);
-  const activeWorkspaceContacts = roleScopedContacts.filter((c) => !isContactArchived(c));
-  const inactiveActiveIds = activeWorkspaceContacts.filter(isThreadInactive).map((c) => c.id);
-  const totalUnreadThreadsCount = activeWorkspaceContacts.filter((c) => getUnreadCount(c.id) > 0).length;
-  const activeChatsCount = activeWorkspaceContacts.filter((c) => (chats[c.id]?.length || 0) > 0).length;
+  const {
+    archivedContacts,
+    activeWorkspaceContacts,
+    inactiveActiveIds,
+    totalUnreadThreadsCount,
+    activeChatsCount,
+  } = useMemo(() => {
+    const archived: Contact[] = [];
+    const active: Contact[] = [];
+    const inactiveIds: string[] = [];
+    let unreadCount = 0;
+    let activeChats = 0;
+    for (const c of roleScopedContacts) {
+      if (isContactArchived(c)) {
+        archived.push(c);
+      } else {
+        active.push(c);
+        if (isThreadInactive(c)) inactiveIds.push(c.id);
+        if (getUnreadCount(c.id) > 0) unreadCount += 1;
+        if ((chats[c.id]?.length || 0) > 0) activeChats += 1;
+      }
+    }
+    return {
+      archivedContacts: archived,
+      activeWorkspaceContacts: active,
+      inactiveActiveIds: inactiveIds,
+      totalUnreadThreadsCount: unreadCount,
+      activeChatsCount: activeChats,
+    };
+  }, [roleScopedContacts, chats, manualUnreadMap, localArchivedMap, onToggleArchiveThread]);
 
   const getLatestMessageTsMs = (contactId: string): number => {
     const msgs = chats[contactId] || [];
@@ -2370,12 +2392,27 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                               </span>
                             </td>
                             <td className="px-3 py-2.5">
-                              <div className="font-semibold text-neutral-900 dark:text-white truncate max-w-[160px]">
-                                {rec.contactName}
-                              </div>
-                              <div className="text-[10px] font-mono text-neutral-500 truncate max-w-[160px]">
-                                {rec.contactPhone || rec.contactEmail || ''}
-                              </div>
+                              {(() => {
+                                const histContact = contacts.find((c) => c.id === rec.contactId);
+                                return (
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <ContactAvatar
+                                      id={rec.contactId || rec.contactName}
+                                      name={rec.contactName}
+                                      avatarUrl={histContact?.avatarUrl}
+                                      size="sm"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-neutral-900 dark:text-white truncate max-w-[160px]">
+                                        {rec.contactName}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-neutral-500 truncate max-w-[160px]">
+                                        {rec.contactPhone || rec.contactEmail || ''}
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
                             <td className="px-3 py-2.5 whitespace-nowrap text-[11px] text-neutral-600 dark:text-neutral-300">
                               <div>{rec.sender === 'agent' ? rec.senderName : rec.assignedModeratorName || 'Unassigned'}</div>
@@ -2402,6 +2439,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                                   setActiveContactId(rec.contactId);
                                   onSelectContact?.(rec.contactId);
                                   setViewMode('inbox');
+                                  setMobileShowChat(true);
                                 }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#3390EC] hover:bg-[#2481dc] text-white text-[11px] font-semibold"
                               >
@@ -2423,12 +2461,14 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
       /* Telegram Shell */
       <div
         ref={chatShellRef}
-        className="flex flex-col lg:flex-row flex-1 min-h-0 bg-white dark:bg-[#17212B] overflow-y-auto lg:overflow-hidden"
+        className="flex flex-col lg:flex-row flex-1 min-h-0 bg-white dark:bg-[#17212B] overflow-hidden"
       >
         {/* LEFT COLUMN: Telegram Chats List */}
         <div
           style={{ ['--inbox-width' as string]: `${inboxPaneWidth}px` }}
-          className="w-full lg:w-[var(--inbox-width)] lg:flex-shrink-0 border-b lg:border-b-0 lg:border-r border-neutral-200 dark:border-[#0E1621] flex flex-col min-h-[340px] lg:min-h-0 lg:h-full bg-white dark:bg-[#17212B]"
+          className={`${
+            mobileShowChat ? 'hidden lg:flex' : 'flex'
+          } w-full lg:w-[var(--inbox-width)] lg:flex-shrink-0 border-b lg:border-b-0 lg:border-r border-neutral-200 dark:border-[#0E1621] flex-col flex-1 lg:flex-none min-h-0 lg:h-full bg-white dark:bg-[#17212B]`}
         >
           {/* Minimal Contact Bar Header: Live Inbox / Chat History + Search + Filter Tabs ONLY */}
           <div className="px-2.5 pt-2 pb-2 border-b border-neutral-100 dark:border-[#0E1621] space-y-2 shrink-0">
@@ -2603,17 +2643,18 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                         handleMarkContactRead(contact.id);
                         setReplyingTo(null);
                         setPendingAttachment(null);
+                        setMobileShowChat(true);
                         setTimeout(() => textareaRef.current?.focus(), 30);
                       }}
                       className="flex-1 min-w-0 text-left pl-3 pr-2 py-2.5 flex items-center gap-3"
                     >
-                      <div
-                        className={`w-11 h-11 rounded-full font-semibold flex items-center justify-center text-sm flex-shrink-0 ${
-                          isSelected ? 'bg-white/20 text-white' : getAvatarTone(contact.id)
-                        }`}
-                      >
-                        {contact.name.slice(0, 2).toUpperCase()}
-                      </div>
+                      <ContactAvatar
+                        id={contact.id}
+                        name={contact.name}
+                        avatarUrl={contact.avatarUrl}
+                        size="lg"
+                        isSelected={isSelected}
+                      />
 
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
@@ -2815,7 +2856,11 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
         </div>
 
         {/* RIGHT COLUMN: Single Unified Top Bar + Telegram Chat Canvas + Optional Contact Info Drawer */}
-        <div className="flex-1 flex flex-col min-h-[460px] lg:min-h-0 lg:h-full min-w-0 overflow-hidden">
+        <div
+          className={`${
+            mobileShowChat ? 'flex' : 'hidden lg:flex'
+          } flex-1 flex-col min-h-0 lg:h-full min-w-0 overflow-hidden`}
+        >
           {/* Single Compact Top Bar holding all platform, routing, sync, archive, and utility controls */}
           <div className="shrink-0 h-11 px-2.5 border-b border-neutral-200 dark:border-[#0E1621] bg-white dark:bg-[#17212B] flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
             <div className="flex items-center gap-1.5 shrink-0">
@@ -3280,19 +3325,27 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
             {activeContact ? (
               <>
                 {/* Telegram Chat Header */}
-                <div className="px-4 py-2.5 bg-white dark:bg-[#17212B] border-b border-neutral-200 dark:border-[#0E1621] flex items-center justify-between gap-2 shrink-0 z-20">
+                <div className="px-3 sm:px-4 py-2.5 bg-white dark:bg-[#17212B] border-b border-neutral-200 dark:border-[#0E1621] flex items-center justify-between gap-2 shrink-0 z-20">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileShowChat(false)}
+                      aria-label="Back to conversations"
+                      className="lg:hidden p-1.5 -ml-1 rounded-lg hover:bg-neutral-100 dark:hover:bg-[#242F3D] text-neutral-600 dark:text-neutral-300 shrink-0"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
                   <button
                     type="button"
                     onClick={() => setProfileOpen((v) => !v)}
                     className="flex items-center gap-3 min-w-0 text-left hover:opacity-90"
                   >
-                    <div
-                      className={`w-9 h-9 rounded-full font-bold flex items-center justify-center text-xs flex-shrink-0 ${getAvatarTone(
-                        activeContact.id
-                      )}`}
-                    >
-                      {activeContact.name.slice(0, 2).toUpperCase()}
-                    </div>
+                    <ContactAvatar
+                      id={activeContact.id}
+                      name={activeContact.name}
+                      avatarUrl={activeContact.avatarUrl}
+                      size="md"
+                    />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <ContactPlatformStatus
@@ -3339,6 +3392,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                       </div>
                     </div>
                   </button>
+                  </div>
 
                   {/* Right Header Toolbar */}
                   <div className="flex items-center gap-1.5 relative">
@@ -3495,6 +3549,7 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
                           </span>
                           <span className="text-[10px] text-neutral-400">{soundEnabled ? 'ON' : 'OFF'}</span>
                         </button>
+
                         <div className="px-3 py-1.5 border-y border-neutral-100 dark:border-neutral-800 space-y-1">
                           <div className="flex items-center justify-between text-[10px] text-neutral-500">
                             <span>Chat Ringtone (Soft)</span>
@@ -5332,13 +5387,13 @@ export const LiveChatView: React.FC<LiveChatViewProps> = ({
               </div>
 
               <div className="p-5 flex flex-col items-center text-center border-b border-neutral-100 dark:border-[#0E1621]">
-                <div
-                  className={`w-16 h-16 rounded-full font-bold flex items-center justify-center text-xl mb-3 ${getAvatarTone(
-                    activeContact.id
-                  )}`}
-                >
-                  {activeContact.name.slice(0, 2).toUpperCase()}
-                </div>
+                <ContactAvatar
+                  id={activeContact.id}
+                  name={activeContact.name}
+                  avatarUrl={activeContact.avatarUrl}
+                  size="xl"
+                  className="mb-3"
+                />
                 <div className="text-sm font-bold text-neutral-900 dark:text-white">
                   {activeContact.name}
                 </div>

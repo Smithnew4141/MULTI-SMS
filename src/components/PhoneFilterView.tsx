@@ -39,6 +39,7 @@ import {
   List,
   BookOpen,
 } from 'lucide-react';
+import { ContactAvatar } from './ContactAvatar';
 import { GlobalPhoneDirectoryView } from './GlobalPhoneDirectoryView';
 import { BatchSizeSelector } from './BatchSizeSelector';
 import { signInWithPopup } from 'firebase/auth';
@@ -475,6 +476,50 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
 
   const activeExtractedSourceList =
     extractedContacts.length > 0 ? extractedContacts : crmBaselineContacts;
+
+  const avatarByLookupKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of contacts) {
+      if (!c.avatarUrl) continue;
+      if (c.id) map.set(`id:${c.id}`, c.avatarUrl);
+      const digits = String(c.phoneNumber || '').replace(/\D/g, '');
+      if (digits.length >= 7) map.set(`ph:${digits.slice(-8)}`, c.avatarUrl);
+      const u = String(c.telegramUsername || '').replace(/^@+/, '').trim().toLowerCase();
+      if (u) map.set(`un:${u}`, c.avatarUrl);
+      const em = String(c.email || '').trim().toLowerCase();
+      if (em) map.set(`em:${em}`, c.avatarUrl);
+      const uid = String(c.telegramUid || '').replace(/^(telegram|tg|whatsapp|viber|instagram|messenger|tiktok|snapchat)_/i, '').trim();
+      if (uid) map.set(`uid:${uid}`, c.avatarUrl);
+    }
+    return map;
+  }, [contacts]);
+
+  const resolveExtractedAvatar = (row: { id: string; phoneNumber?: string; username?: string; email?: string; platformId?: string }): string | undefined => {
+    if (avatarByLookupKey.size === 0) return undefined;
+    const byId = avatarByLookupKey.get(`id:${row.id}`);
+    if (byId) return byId;
+    const digits = String(row.phoneNumber || '').replace(/\D/g, '');
+    if (digits.length >= 7) {
+      const byPh = avatarByLookupKey.get(`ph:${digits.slice(-8)}`);
+      if (byPh) return byPh;
+    }
+    const u = String(row.username || '').replace(/^@+/, '').trim().toLowerCase();
+    if (u) {
+      const byUn = avatarByLookupKey.get(`un:${u}`);
+      if (byUn) return byUn;
+    }
+    const em = String(row.email || '').trim().toLowerCase();
+    if (em) {
+      const byEm = avatarByLookupKey.get(`em:${em}`);
+      if (byEm) return byEm;
+    }
+    const uid = String(row.platformId || '').replace(/^(telegram|tg|whatsapp|viber|instagram|messenger|tiktok|snapchat)_/i, '').trim();
+    if (uid) {
+      const byUid = avatarByLookupKey.get(`uid:${uid}`);
+      if (byUid) return byUid;
+    }
+    return undefined;
+  };
 
   // Multi-Platform & Google Maps Filtering Helpers
   const filteredExtractedContacts = useMemo(() => {
@@ -2565,7 +2610,12 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                                         }
                                       />
                                     </td>
-                                    <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">{c.name}</td>
+                                    <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <ContactAvatar id={c.id} name={c.name} avatarUrl={resolveExtractedAvatar(c)} size="xs" />
+                                        <span className="truncate">{c.name}</span>
+                                      </div>
+                                    </td>
                                     <td className="py-2 px-3 font-mono">{c.phoneNumber || '—'}</td>
                                     <td className="py-2 px-3 font-mono text-sky-600 dark:text-sky-400">{c.email || '—'}</td>
                                     <td className="py-2 px-3 font-mono">{c.username ? `@${c.username.replace(/^@+/, '')}` : '—'}</td>
@@ -2672,7 +2722,12 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                                   <span>{getPlatformMeta(c.platform).name}</span>
                                 </div>
                               </td>
-                              <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">{c.name}</td>
+                              <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <ContactAvatar id={c.id} name={c.name} avatarUrl={resolveExtractedAvatar(c)} size="xs" />
+                                  <span className="truncate">{c.name}</span>
+                                </div>
+                              </td>
                               <td className="py-2 px-3 font-mono">{c.phoneNumber || '—'}</td>
                               <td className="py-2 px-3 font-mono text-sky-600 dark:text-sky-400">{c.email || '—'}</td>
                               <td className="py-2 px-3 font-mono">{c.username ? `@${c.username.replace(/^@+/, '')}` : '—'}</td>
@@ -3764,7 +3819,12 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                                           }
                                         />
                                       </td>
-                                      <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">{c.name}</td>
+                                      <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <ContactAvatar id={c.id} name={c.name} avatarUrl={resolveExtractedAvatar(c)} size="xs" />
+                                          <span className="truncate">{c.name}</span>
+                                        </div>
+                                      </td>
                                       <td className="py-2 px-3 font-mono">{c.phoneNumber || '—'}</td>
                                       <td className="py-2 px-3 font-mono text-sky-600 dark:text-sky-400">
                                         {c.email ? (
@@ -3911,7 +3971,12 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
                                   <span>{seqPlat?.label || getPlatformMeta(c.platform).name}</span>
                                 </div>
                               </td>
-                              <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">{c.name}</td>
+                              <td className="py-2 px-3 font-medium text-neutral-900 dark:text-white">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <ContactAvatar id={c.id} name={c.name} avatarUrl={resolveExtractedAvatar(c)} size="xs" />
+                                  <span className="truncate">{c.name}</span>
+                                </div>
+                              </td>
                               <td className="py-2 px-3 font-mono">{c.phoneNumber || '—'}</td>
                               <td className="py-2 px-3 font-mono text-sky-600 dark:text-sky-400">
                                 {c.email ? (

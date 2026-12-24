@@ -603,6 +603,14 @@ export function mergeContactPair(keep: Contact, dup: Contact): Contact {
       keep.telegramUid && !keep.telegramUid.startsWith('tg_')
         ? keep.telegramUid
         : dup.telegramUid || keep.telegramUid,
+    avatarUrl:
+      keep.avatarUrl && dup.avatarUrl
+        ? (Date.parse(dup.avatarUpdatedAt || '') > Date.parse(keep.avatarUpdatedAt || '') ? dup.avatarUrl : keep.avatarUrl)
+        : pickNonEmpty(keep.avatarUrl, dup.avatarUrl),
+    avatarUpdatedAt:
+      keep.avatarUrl && dup.avatarUrl
+        ? (Date.parse(dup.avatarUpdatedAt || '') > Date.parse(keep.avatarUpdatedAt || '') ? dup.avatarUpdatedAt : keep.avatarUpdatedAt)
+        : pickNonEmpty(keep.avatarUpdatedAt, dup.avatarUpdatedAt),
     hasTelegram: Boolean(keep.hasTelegram || dup.hasTelegram),
     platform: keep.platform || dup.platform,
     platformConnectionId: pickNonEmpty(keep.platformConnectionId, dup.platformConnectionId),
@@ -635,4 +643,11 @@ export function mergeContactPair(keep: Contact, dup: Contact): Contact {
         : dup.createdAt,
   };
 }
+
+export function isContactChannelActive(contact: Pick<Contact, 'channelStatus' | 'telegramStatus'>): boolean {
+  if (contact.channelStatus === 'active') return true;
+  if (contact.channelStatus === 'inactive') return false;
+  return contact.telegramStatus === 'active';
+}
+
 

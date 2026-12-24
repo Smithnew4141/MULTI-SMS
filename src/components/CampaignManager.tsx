@@ -75,6 +75,12 @@ interface CampaignManagerProps {
   onAddContactsToCrm?: (contacts: Partial<Contact>[]) => string[] | void;
   pendingBroadcastImport?: BroadcastImportPayload | null;
   onConsumePendingBroadcastImport?: () => void;
+  broadcastQueueContactIds?: string[];
+  onAddToBroadcastQueue?: (ids: string[]) => void;
+  onRemoveFromBroadcastQueue?: (ids: string[]) => void;
+  onClearBroadcastQueue?: () => void;
+  broadcastCompletionNotice?: string | null;
+  onDismissBroadcastCompletionNotice?: () => void;
   onCrmSyncedFromServer?: (payload: { contacts?: Contact[]; chats?: Record<string, any[]> }) => void;
   onRecoverViaConsentBot?: (
     backup: CampaignBackupSnapshot
@@ -110,6 +116,12 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
   onAddContactsToCrm,
   pendingBroadcastImport,
   onConsumePendingBroadcastImport,
+  broadcastQueueContactIds = [],
+  onAddToBroadcastQueue,
+  onRemoveFromBroadcastQueue,
+  onClearBroadcastQueue,
+  broadcastCompletionNotice = null,
+  onDismissBroadcastCompletionNotice,
   onCrmSyncedFromServer,
   onRecoverViaConsentBot,
   onUserbotUpdated,
@@ -754,6 +766,12 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
           onAddContactsToCrm={onAddContactsToCrm}
           pendingBroadcastImport={pendingBroadcastImport}
           onConsumePendingBroadcastImport={onConsumePendingBroadcastImport}
+          broadcastQueueContactIds={broadcastQueueContactIds}
+          onAddToBroadcastQueue={onAddToBroadcastQueue}
+          onRemoveFromBroadcastQueue={onRemoveFromBroadcastQueue}
+          onClearBroadcastQueue={onClearBroadcastQueue}
+          broadcastCompletionNotice={broadcastCompletionNotice}
+          onDismissBroadcastCompletionNotice={onDismissBroadcastCompletionNotice}
           onCrmSyncedFromServer={onCrmSyncedFromServer}
           onNavigateToIntegrations={onNavigateToIntegrations || onNavigateToUserbots}
           onNavigateToLiveChat={onNavigateToLiveChat}

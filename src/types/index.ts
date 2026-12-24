@@ -265,6 +265,8 @@ export interface Contact {
   platformConnectionLabel?: string;
   telegramUsername?: string;
   telegramUid?: string;
+  avatarUrl?: string;
+  avatarUpdatedAt?: string;
   hasTelegram: boolean;
   telegramStatus: 'active' | 'inactive' | 'unknown';
   lastSeen?: string;

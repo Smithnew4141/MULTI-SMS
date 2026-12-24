@@ -43,6 +43,7 @@ import {
 } from '../services/telegramService';
 
 import { openAuthenticatedEventSource } from '../utils/sseClient';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface BotMessagingHubViewProps {
   contacts: Contact[];
@@ -460,7 +461,7 @@ export const BotMessagingHubView: React.FC<BotMessagingHubViewProps> = ({
 
   const copyText = (value: string, key: string) => {
     if (!value) return;
-    void navigator.clipboard.writeText(value);
+    void copyTextToClipboard(value);
     setCopiedId(key);
     window.setTimeout(() => setCopiedId((prev) => (prev === key ? null : prev)), 1800);
   };

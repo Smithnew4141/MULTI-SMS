@@ -20,9 +20,9 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { UserAccount, UserRole, GoogleContactsSync } from '../types';
+import { UserAccount, GoogleContactsSync } from '../types';
 import { translations, SupportedLanguage } from '../translations';
-import { canAccessWorkspaceTab, ROLE_LABELS } from '../utils/rbac';
+import { canAccessWorkspaceTab, ROLE_LABELS, getRoleBadgeStyle } from '../utils/rbac';
 import { LanguageSelector } from './LanguageSelector';
 
 export type TabId =
@@ -154,20 +154,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const navItems = allNavItems.filter((item) => canAccessWorkspaceTab(currentUser, item.id));
   const roleTitle = `${ROLE_LABELS[currentUser.role] || 'Member'} Console`;
-
-  const getRoleBadgeStyle = (role: UserRole) => {
-    switch (role) {
-      case 'super_admin':
-      case 'admin':
-        return 'text-amber-500 dark:text-amber-400 font-semibold';
-      case 'moderator':
-        return 'text-purple-500 dark:text-purple-400 font-semibold';
-      case 'editor':
-        return 'text-cyan-500 dark:text-cyan-400 font-semibold';
-      case 'member':
-        return 'text-emerald-500 dark:text-emerald-400 font-semibold';
-    }
-  };
 
   return (
     <aside

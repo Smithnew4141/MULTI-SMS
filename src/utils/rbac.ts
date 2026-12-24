@@ -417,3 +417,18 @@ export function getDefaultTabForRole(actor?: RoleActorLike | UserRole | null): s
   if (role === 'editor' || role === 'moderator') return 'campaigns';
   return 'live_chat';
 }
+
+export function getRoleBadgeStyle(role: UserRole): string {
+  switch (role) {
+    case 'super_admin':
+    case 'admin':
+      return 'text-amber-500 dark:text-amber-400 font-semibold';
+    case 'moderator':
+      return 'text-purple-500 dark:text-purple-400 font-semibold';
+    case 'editor':
+      return 'text-cyan-500 dark:text-cyan-400 font-semibold';
+    case 'member':
+      return 'text-emerald-500 dark:text-emerald-400 font-semibold';
+  }
+}
+

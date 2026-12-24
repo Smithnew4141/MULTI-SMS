@@ -31,6 +31,10 @@ import {
   generateAiAgentReply,
 } from './server/aiAgentService';
 import {
+  normalizeMessageVariants,
+  resolveRotatedTemplate,
+} from './server/messageRotation';
+import {
   PLATFORM_INTEGRATION_GUIDES,
   encryptSecretPayload,
   decryptSecretPayload,
@@ -230,7 +234,7 @@ app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
   next(err);
 });
 
-// Lightweight zero-dependency gzip compression for JSON & text API responses (skips SSE & small payloads)
+// Lightweight zero-dependency async gzip compression for JSON & text API responses (skips SSE & small payloads)
 app.use((req: Request, res: Response, next: NextFunction) => {
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   if (
@@ -250,12 +254,18 @@ app.use((req: Request, res: Response, next: NextFunction) => {
       if (!raw || raw.length < 1024) {
         return origJson(body);
       }
-      const compressed = zlib.gzipSync(raw, { level: 6 });
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      res.setHeader('Content-Length', String(compressed.length));
-      return res.end(compressed);
+      zlib.gzip(raw, { level: 4 }, (err, compressed) => {
+        if (res.headersSent) return;
+        if (err || !compressed) {
+          return origJson(body);
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.length));
+        res.end(compressed);
+      });
+      return res;
     } catch {
       return origJson(body);
     }
@@ -1005,6 +1015,7 @@ interface ActiveDispatchJob {
   campaignId: string;
   campaignName: string;
   messageText: string;
+  messageVariants?: string[];
   autoAppendOptOutFooter: boolean;
   minDelaySec: number;
   maxDelaySec: number;
@@ -1380,7 +1391,7 @@ try {
 
 function saveMultiStore() {
   try {
-    fs.writeFileSync(MULTI_STORE_PATH, JSON.stringify(multiStore, null, 2), 'utf-8');
+    fs.writeFileSync(MULTI_STORE_PATH, JSON.stringify(multiStore), 'utf-8');
   } catch (e) {
     console.error('[MTProto] Failed to save multi-store:', e);
   }
@@ -1419,7 +1430,7 @@ try {
 
 function saveSessionData() {
   try {
-    fs.writeFileSync(SESSION_FILE_PATH, JSON.stringify(sessionData, null, 2), 'utf-8');
+    fs.writeFileSync(SESSION_FILE_PATH, JSON.stringify(sessionData), 'utf-8');
   } catch (e) {
     console.error('[MTProto] Error writing session file:', e);
   }
@@ -2245,6 +2256,92 @@ app.get('/api/health', (req: Request, res: Response) => {
     status: 'ok',
     serverTime: new Date().toISOString(),
   });
+});
+
+// Authenticated connection health summary powering the top HealthAlertBanner
+app.get('/api/health/connections-summary', requireIntegrationManagerToken, (_req: Request, res: Response) => {
+  const issues: Array<{
+    key: string;
+    kind: 'userbot' | 'bot' | 'omnichannel' | 'proxy';
+    id: string;
+    label: string;
+    reason: string;
+  }> = [];
+
+  for (const ub of multiStore.userbots) {
+    if (
+      ub.healthStatus === 'disconnected' ||
+      ub.healthStatus === 'auth_key_unregistered' ||
+      ub.healthStatus === 'flagged_spambot' ||
+      ub.healthStatus === 'user_deactivated'
+    ) {
+      issues.push({
+        key: `userbot:${ub.id}`,
+        kind: 'userbot',
+        id: ub.id,
+        label: ub.label || ub.phone || 'Telegram Userbot',
+        reason: String(ub.healthStatus).replace(/_/g, ' '),
+      });
+    }
+  }
+
+  for (const slot of multiStore.apiPool) {
+    if (
+      slot.type === 'bot_api' &&
+      slot.enabled &&
+      (slot.status === 'disabled' || slot.status === 'error' || (slot.status as string) === 'offline')
+    ) {
+      issues.push({
+        key: `bot:${slot.id}`,
+        kind: 'bot',
+        id: slot.id,
+        label: slot.label || slot.botUsername || 'Telegram Bot',
+        reason: String(slot.status || 'error').replace(/_/g, ' '),
+      });
+    }
+  }
+
+  for (const conn of omnichannelStore.connections) {
+    if (
+      conn.status === 'active' &&
+      (conn.lastState === 'disconnected' || conn.lastState === 'error' || conn.lastState === 'rate_limited')
+    ) {
+      issues.push({
+        key: `omnichannel:${conn.id}`,
+        kind: 'omnichannel',
+        id: conn.id,
+        label: conn.label || `${conn.platform.toUpperCase()} Channel`,
+        reason: String(conn.lastState).replace(/_/g, ' '),
+      });
+    }
+  }
+
+  const offlineProxies = globalProxyStore.nodes.filter((n) => n.status === 'offline');
+  if (offlineProxies.length > 0) {
+    const selectedGlobalId = globalProxyStore.routing.globalProxyId;
+    const activeOffline = selectedGlobalId
+      ? offlineProxies.find((n) => n.id === selectedGlobalId)
+      : undefined;
+    if (activeOffline) {
+      issues.push({
+        key: `proxy:${activeOffline.id}`,
+        kind: 'proxy',
+        id: activeOffline.id,
+        label: activeOffline.label || `${activeOffline.host}:${activeOffline.port}`,
+        reason: 'offline',
+      });
+    } else if (globalProxyStore.routing.globalMode !== 'direct' && globalProxyStore.nodes.every((n) => n.status !== 'online')) {
+      issues.push({
+        key: `proxy:pool`,
+        kind: 'proxy',
+        id: 'pool',
+        label: 'Proxy Pool',
+        reason: `${offlineProxies.length} node(s) offline`,
+      });
+    }
+  }
+
+  return res.json({ success: true, issues });
 });
 
 // Stream stored media attachments with HTTP Range / 206 Partial Content support (safe random IDs)
@@ -4602,7 +4699,7 @@ function loadTelethonStore() {
 
 function saveTelethonStore() {
   try {
-    fs.writeFileSync(TELETHON_STORE_PATH, JSON.stringify(telethonStore, null, 2), 'utf8');
+    fs.writeFileSync(TELETHON_STORE_PATH, JSON.stringify(telethonStore), 'utf8');
   } catch (err) {
     console.warn('[Telethon] Failed to save .telepulse-telethon.json:', err);
   }
@@ -6936,8 +7033,9 @@ async function runDispatchJob(job: ActiveDispatchJob) {
     const chosenSession = healthyPool[sessionCursor % healthyPool.length];
     sessionCursor++;
 
-    // Build personalized message + auto opt-out footer
-    let text = interpolateVariables(job.messageText, {
+    // Build personalized message + sequential variant rotation + auto opt-out footer
+    const rawTemplate = resolveRotatedTemplate(job.messageVariants || [], job.messageText, i);
+    let text = interpolateVariables(rawTemplate, {
       name: cp.name,
       phoneNumber: cp.phoneNumber,
       customFields: cp.customFields,
@@ -7263,6 +7361,7 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
     campaignId,
     campaignName,
     messageText,
+    messageVariants,
     recipients,
     sessionIds,
     minDelaySec = 3,
@@ -7279,6 +7378,9 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
   if (!campaignId || !Array.isArray(recipients)) {
     return res.status(400).json({ error: 'campaignId and recipients array required.' });
   }
+
+  const normalizedVariants = normalizeMessageVariants(messageText, messageVariants);
+  const effectiveBaseMessage = normalizedVariants[0] || String(messageText || '');
 
   autoRecoverUserbotCooldowns();
 
@@ -7346,7 +7448,8 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
     const botJob: ActiveDispatchJob = {
       campaignId,
       campaignName: campaignName || 'Bot Campaign',
-      messageText: messageText || '',
+      messageText: effectiveBaseMessage,
+      messageVariants: normalizedVariants,
       autoAppendOptOutFooter,
       minDelaySec: safeMinDelaySec,
       maxDelaySec: safeMaxDelaySec,
@@ -7386,7 +7489,8 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
           ? `@${cp.telegramUsername.replace(/^@/, '')}`
           : '';
 
-        let text = interpolateVariables(botJob.messageText, {
+        const rawBotTemplate = resolveRotatedTemplate(botJob.messageVariants || [], botJob.messageText, bi);
+        let text = interpolateVariables(rawBotTemplate, {
           name: cp.name,
           phoneNumber: cp.phoneNumber,
           customFields: cp.customFields,
@@ -7591,7 +7695,8 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
   const job: ActiveDispatchJob = {
     campaignId,
     campaignName: campaignName || 'Campaign',
-    messageText: messageText || '',
+    messageText: effectiveBaseMessage,
+    messageVariants: normalizedVariants,
     autoAppendOptOutFooter,
     minDelaySec: safeMinDelaySec,
     maxDelaySec: safeMaxDelaySec,
@@ -12150,7 +12255,7 @@ let botPollerLastError: string | null = null;
 
 function saveBotRecoveryStore() {
   try {
-    fs.writeFileSync(BOT_RECOVERY_PATH, JSON.stringify(botRecoveryStore, null, 2), { mode: 0o600 });
+    fs.writeFileSync(BOT_RECOVERY_PATH, JSON.stringify(botRecoveryStore), { mode: 0o600 });
   } catch (err) {
     console.warn('[BotRecovery] Failed writing bot recovery store:', err);
   }
@@ -13001,6 +13106,9 @@ async function processSingleTelegramBotUpdate(
         timestamp: tsIsoBot,
       });
     }
+    if (from?.id || chatId) {
+      void fetchAndSaveTelegramBotAvatar(bot.token, String(from?.id || chatId), botInboxContact);
+    }
   }
 
   broadcastEvent('bot:consent_captured', {
@@ -13215,6 +13323,7 @@ async function syncTelethonSessionsOnce(options?: {
         const peerUsername = String(m?.peerUsername || '').replace(/^@+/, '').trim();
         const peerPhone = m?.peerPhone ? normalizePhoneE164(String(m.peerPhone)) : '';
         const peerAccessHash = String(m?.peerAccessHash || '').trim() || undefined;
+        const peerAvatarUrl = String(m?.peerAvatarUrl || '').trim() || undefined;
         const peerName = String(m?.peerName || peerUsername || peerPhone || `Telegram User ${peerId}`).trim();
         const isOut = Boolean(m?.outgoing);
         const rawAtt = m?.attachment && typeof m.attachment === 'object' ? m.attachment : undefined;
@@ -13239,6 +13348,7 @@ async function syncTelethonSessionsOnce(options?: {
           senderUsername: peerUsername || undefined,
           senderPhone: peerPhone || undefined,
           senderAccessHash: peerAccessHash,
+          senderAvatarUrl: peerAvatarUrl,
           senderName: peerName,
           text,
           isOptOut,
@@ -16281,7 +16391,7 @@ function loadAuthStore(): AuthStoreData {
 }
 
 function saveAuthStore(store: AuthStoreData) {
-  fs.writeFileSync(AUTH_STORE_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
+  fs.writeFileSync(AUTH_STORE_PATH, JSON.stringify(store), { mode: 0o600 });
 }
 
 let authStore: AuthStoreData = loadAuthStore();
@@ -18780,6 +18890,8 @@ interface CrmContact {
   telegramUsername?: string;
   telegramUid?: string;
   telegramAccessHash?: string;
+  avatarUrl?: string;
+  avatarUpdatedAt?: string;
   hasTelegram: boolean;
   telegramStatus: 'active' | 'inactive' | 'unknown';
   lastSeen?: string;
@@ -19115,18 +19227,37 @@ function loadCrmStore(): CrmStoreData {
   };
 }
 
-function saveCrmStore() {
+let crmSaveInFlight = false;
+let crmSaveDirty = false;
+
+async function flushCrmStoreAsync() {
+  if (crmSaveInFlight) {
+    crmSaveDirty = true;
+    return;
+  }
+  crmSaveInFlight = true;
   try {
-    const tmpPath = `${CRM_STORE_PATH}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(crmStore, null, 2), { mode: 0o600 });
-    fs.renameSync(tmpPath, CRM_STORE_PATH);
+    do {
+      crmSaveDirty = false;
+      const tmpPath = `${CRM_STORE_PATH}.tmp`;
+      const payload = JSON.stringify(crmStore);
+      await fs.promises.writeFile(tmpPath, payload, { mode: 0o600 });
+      await fs.promises.rename(tmpPath, CRM_STORE_PATH);
+    } while (crmSaveDirty);
   } catch (err) {
     try {
-      fs.writeFileSync(CRM_STORE_PATH, JSON.stringify(crmStore, null, 2), { mode: 0o600 });
+      await fs.promises.writeFile(CRM_STORE_PATH, JSON.stringify(crmStore), { mode: 0o600 });
     } catch (innerErr) {
       console.warn('[CrmStore] Failed saving CRM store:', innerErr || err);
     }
+  } finally {
+    crmSaveInFlight = false;
   }
+}
+
+function saveCrmStore() {
+  crmSaveDirty = true;
+  void flushCrmStoreAsync();
 }
 
 let crmStore: CrmStoreData = loadCrmStore();
@@ -19375,6 +19506,323 @@ function pickAutoAssigneeId(): string | undefined {
   return eligible[idx]?.id;
 }
 
+const contactAvatarCooldownMap = new Map<string, number>();
+const AVATAR_MISS_COOLDOWN_MS = 5 * 60 * 1000;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const ALLOWED_AVATAR_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
+
+function setContactAvatarUrl(contact: CrmContact, rawUrl?: string): boolean {
+  const clean = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!clean) return false;
+  if (!isLocalMediaStoreUrl(clean) && !/^https?:\/\//i.test(clean)) return false;
+  if (contact.avatarUrl === clean) return false;
+  contact.avatarUrl = clean;
+  contact.avatarUpdatedAt = new Date().toISOString();
+  saveCrmStore();
+  broadcastEvent('contact:avatar_updated', {
+    contactId: contact.id,
+    avatarUrl: contact.avatarUrl,
+    avatarUpdatedAt: contact.avatarUpdatedAt,
+    ts: Date.now(),
+  });
+  return true;
+}
+
+function saveContactAvatarBuffer(
+  contact: CrmContact,
+  buf: Buffer,
+  mime = 'image/jpeg',
+  deterministicSeed?: string
+): string | null {
+  try {
+    if (!buf || buf.byteLength === 0 || buf.byteLength > MAX_AVATAR_BYTES) return null;
+    const cleanMime = String(mime || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_AVATAR_MIMES.has(cleanMime)) return null;
+    const ext = MIME_TO_EXT[cleanMime] || 'jpg';
+    if (!ensureMediaStoreDir()) return null;
+    const id = deterministicSeed
+      ? `${crypto.createHash('sha256').update(deterministicSeed).digest('hex').slice(0, 32)}.${ext}`
+      : `${crypto.randomBytes(16).toString('hex')}.${ext}`;
+    const resolved = path.resolve(MEDIA_STORE_DIR, id);
+    if (!resolved.startsWith(MEDIA_STORE_DIR + path.sep)) return null;
+    if (!fs.existsSync(resolved)) {
+      fs.writeFileSync(resolved, buf);
+    }
+    const url = `/api/media/${id}`;
+    setContactAvatarUrl(contact, url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function saveContactAvatarFromUrl(
+  contact: CrmContact,
+  remoteUrl?: string,
+  headers?: Record<string, string>
+): Promise<string | null> {
+  const clean = typeof remoteUrl === 'string' ? remoteUrl.trim() : '';
+  if (!clean) return null;
+  if (isLocalMediaStoreUrl(clean)) {
+    setContactAvatarUrl(contact, clean);
+    return clean;
+  }
+  if (!/^https?:\/\//i.test(clean)) return null;
+  const cached = await downloadRemoteMediaToStore(clean, {
+    headers,
+    fallbackType: 'photo',
+    fallbackName: `avatar_${contact.id}.jpg`,
+    fallbackMime: 'image/jpeg',
+  });
+  if (!cached || !cached.url) return null;
+  if (cached.mimeType && !ALLOWED_AVATAR_MIMES.has(cached.mimeType.split(';')[0].trim().toLowerCase())) {
+    return null;
+  }
+  setContactAvatarUrl(contact, cached.url);
+  return cached.url;
+}
+
+async function fetchAndSaveTelegramBotAvatar(
+  botToken: string,
+  userId: string,
+  contact: CrmContact,
+  force = false
+): Promise<string | null> {
+  const cleanUid = String(userId || '').replace(/^(telegram|tg)_/i, '').trim();
+  if (!botToken || !/^\d+$/.test(cleanUid)) return null;
+  const coolKey = `tgbot:${cleanUid}`;
+  const lastTry = contactAvatarCooldownMap.get(coolKey) || 0;
+  if (!force && Date.now() - lastTry < AVATAR_MISS_COOLDOWN_MS) return null;
+  contactAvatarCooldownMap.set(coolKey, Date.now());
+  try {
+    const photosRes = await fetch(
+      `https://api.telegram.org/bot${encodeURIComponent(botToken)}/getUserProfilePhotos?user_id=${encodeURIComponent(cleanUid)}&limit=1`,
+      { signal: AbortSignal.timeout(7000) }
+    );
+    const photosJson: any = await photosRes.json().catch(() => ({}));
+    const photoSizes = photosJson?.result?.photos?.[0];
+    if (!photosJson?.ok || !Array.isArray(photoSizes) || photoSizes.length === 0) return null;
+    // Prefer compact thumbnail (160-320px) for fast real-time contact lists
+    const chosen = photoSizes.length >= 2 ? photoSizes[1] : photoSizes[0];
+    const fileId = String(chosen?.file_id || '').trim();
+    const uniqId = String(chosen?.file_unique_id || fileId).trim();
+    if (!fileId) return null;
+    const infoRes = await fetch(
+      `https://api.telegram.org/bot${encodeURIComponent(botToken)}/getFile?file_id=${encodeURIComponent(fileId)}`,
+      { signal: AbortSignal.timeout(7000) }
+    );
+    const infoJson: any = await infoRes.json().catch(() => ({}));
+    const filePath = String(infoJson?.result?.file_path || '').trim();
+    const fileSize = Number(infoJson?.result?.file_size || 0);
+    if (!infoJson?.ok || !filePath || fileSize > MAX_AVATAR_BYTES) return null;
+    const seed = `avatar:tgbot:${cleanUid}:${uniqId}`;
+    const extMatch = filePath.split('.').pop()?.toLowerCase() || 'jpg';
+    const safeExt = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(extMatch) ? (extMatch === 'jpeg' ? 'jpg' : extMatch) : 'jpg';
+    const detName = `${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 32)}.${safeExt}`;
+    const detPath = path.resolve(MEDIA_STORE_DIR, detName);
+    if (detPath.startsWith(MEDIA_STORE_DIR + path.sep) && fs.existsSync(detPath)) {
+      const cachedUrl = `/api/media/${detName}`;
+      setContactAvatarUrl(contact, cachedUrl);
+      return cachedUrl;
+    }
+    const dlRes = await fetch(
+      `https://api.telegram.org/file/bot${encodeURIComponent(botToken)}/${filePath}`,
+      { signal: AbortSignal.timeout(10000) }
+    );
+    if (!dlRes.ok) return null;
+    const ab = await dlRes.arrayBuffer();
+    if (!ab.byteLength || ab.byteLength > MAX_AVATAR_BYTES) return null;
+    const mime = String(dlRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+    return saveContactAvatarBuffer(contact, Buffer.from(ab), ALLOWED_AVATAR_MIMES.has(mime) ? mime : 'image/jpeg', seed);
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAndSaveMetaAvatar(
+  platform: string,
+  senderId: string,
+  accessToken: string,
+  contact: CrmContact,
+  force = false
+): Promise<string | null> {
+  const cleanId = String(senderId || '').replace(/^(messenger|instagram|facebook|ig|fb)_/i, '').trim();
+  if (!accessToken || !/^\d{5,30}$/.test(cleanId)) return null;
+  const coolKey = `meta:${platform}:${cleanId}`;
+  const lastTry = contactAvatarCooldownMap.get(coolKey) || 0;
+  if (!force && Date.now() - lastTry < AVATAR_MISS_COOLDOWN_MS) return null;
+  contactAvatarCooldownMap.set(coolKey, Date.now());
+  try {
+    const fields = platform === 'instagram' ? 'profile_pic,name,username' : 'profile_pic,first_name,last_name';
+    const graphRes = await fetch(
+      `https://graph.facebook.com/v19.0/${encodeURIComponent(cleanId)}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(accessToken)}`,
+      { signal: AbortSignal.timeout(7000) }
+    );
+    const graphJson: any = await graphRes.json().catch(() => ({}));
+    if (!graphRes.ok || !graphJson?.profile_pic) return null;
+    return await saveContactAvatarFromUrl(contact, String(graphJson.profile_pic));
+  } catch {
+    return null;
+  }
+}
+
+let avatarRefreshInFlight = false;
+async function refreshMissingContactAvatars(options?: {
+  contactIds?: string[];
+  limit?: number;
+  force?: boolean;
+}): Promise<{ updated: number; checked: number }> {
+  if (avatarRefreshInFlight) return { updated: 0, checked: 0 };
+  avatarRefreshInFlight = true;
+  let updated = 0;
+  let checked = 0;
+  try {
+    const maxItems = Math.max(1, Math.min(60, Number(options?.limit || 30)));
+    const idSet = Array.isArray(options?.contactIds) && options!.contactIds.length > 0
+      ? new Set(options!.contactIds.map((id) => String(id)))
+      : null;
+
+    const candidates = crmStore.contacts
+      .filter((c) => {
+        if (idSet && !idSet.has(c.id)) return false;
+        if (options?.force) return true;
+        return !c.avatarUrl;
+      })
+      .slice(0, maxItems);
+
+    // 1. Telethon sessions (batch profile photo sync)
+    const connectedTelethon = telethonStore.sessions.filter((s) => s.isConnected && s.sessionString && s.apiId && s.apiHash);
+    const tgCandidates = candidates.filter((c) => (c.platform || 'telegram') === 'telegram' || c.hasTelegram);
+    if (connectedTelethon.length > 0 && tgCandidates.length > 0) {
+      const peerIds = tgCandidates
+        .map((c) => String(c.telegramUid || '').replace(/^(telegram|tg)_/i, '').trim())
+        .filter((x) => /^\d+$/.test(x));
+      const usernames = tgCandidates
+        .map((c) => String(c.telegramUsername || '').replace(/^@+/, '').trim().toLowerCase())
+        .filter(Boolean);
+      for (const tlSess of connectedTelethon.slice(0, 2)) {
+        try {
+          const tlRes = await runTelethonBridge(
+            {
+              action: 'fetch_profile_photos',
+              apiId: tlSess.apiId,
+              apiHash: tlSess.apiHash,
+              sessionString: tlSess.sessionString,
+              limit: maxItems,
+              peerIds,
+              usernames,
+            },
+            25000
+          );
+          if (tlRes?.success && Array.isArray(tlRes.photos)) {
+            for (const p of tlRes.photos) {
+              const pId = String(p?.peerId || '').trim();
+              const pUser = String(p?.username || '').replace(/^@+/, '').trim().toLowerCase();
+              const avUrl = String(p?.avatarUrl || '').trim();
+              if (!avUrl) continue;
+              const matched = crmStore.contacts.find((c) => {
+                const cUid = String(c.telegramUid || '').replace(/^(telegram|tg)_/i, '').trim();
+                if (pId && cUid === pId) return true;
+                if (pUser && c.telegramUsername && c.telegramUsername.replace(/^@+/, '').trim().toLowerCase() === pUser) return true;
+                return false;
+              });
+              if (matched) {
+                checked += 1;
+                if (setContactAvatarUrl(matched, avUrl)) updated += 1;
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // 2. GramJS MTProto userbots
+    const remainingTg = tgCandidates.filter((c) => options?.force || !c.avatarUrl);
+    if (remainingTg.length > 0) {
+      for (const ub of multiStore.userbots) {
+        if (!ub.isConnected || ub.healthStatus !== 'active') continue;
+        try {
+          const client = await ensureLiveClientForUserbot(ub);
+          if (!client || !client.connected) continue;
+          const dialogs = await Promise.race([
+            client.getDialogs({ limit: 30 }),
+            new Promise<any[]>((_, reject) => setTimeout(() => reject(new Error('timeout')), 7000)),
+          ]);
+          for (const dlg of dialogs) {
+            if (!dlg?.isUser) continue;
+            const ent: any = dlg.entity;
+            if (!ent || ent.bot || ent.deleted || !ent.photo?.photoId) continue;
+            const pId = String(ent.id?.toString?.() || dlg.id?.toString?.() || '').trim();
+            const pUser = ent.username ? String(ent.username).replace(/^@+/, '').trim().toLowerCase() : '';
+            const matched = remainingTg.find((c) => {
+              const cUid = String(c.telegramUid || '').replace(/^(telegram|tg)_/i, '').trim();
+              return (pId && cUid === pId) || (pUser && c.telegramUsername?.replace(/^@+/, '').trim().toLowerCase() === pUser);
+            });
+            if (!matched) continue;
+            checked += 1;
+            const photoIdStr = String(ent.photo.photoId?.toString?.() || ent.photo.photoId);
+            const seed = `avatar:mtproto:${pId}:${photoIdStr}`;
+            const detName = `${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 32)}.jpg`;
+            const detPath = path.resolve(MEDIA_STORE_DIR, detName);
+            if (detPath.startsWith(MEDIA_STORE_DIR + path.sep) && fs.existsSync(detPath)) {
+              if (setContactAvatarUrl(matched, `/api/media/${detName}`)) updated += 1;
+              continue;
+            }
+            const buf = await Promise.race([
+              client.downloadProfilePhoto(ent, { isBig: false }),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
+            ]);
+            if (buf && Buffer.isBuffer(buf) && buf.byteLength > 0) {
+              const prev = matched.avatarUrl;
+              const savedUrl = saveContactAvatarBuffer(matched, buf, 'image/jpeg', seed);
+              if (savedUrl && savedUrl !== prev) updated += 1;
+            }
+          }
+        } catch {}
+      }
+    }
+
+    // 3. Telegram Bot API for remaining Telegram contacts with numeric IDs
+    const botSlots = getActiveBotSlotsForConsent();
+    if (botSlots.length > 0) {
+      const botCandidates = tgCandidates.filter((c) => options?.force || !c.avatarUrl).slice(0, 15);
+      for (const c of botCandidates) {
+        const uid = String(c.customFields?.botChatId || c.telegramUid || '').replace(/^(telegram|tg)_/i, '').trim();
+        if (!/^\d+$/.test(uid)) continue;
+        checked += 1;
+        const prev = c.avatarUrl;
+        const slot = botSlots.find((s) => s.id === c.platformConnectionId) || botSlots[0];
+        if (!slot?.botToken) continue;
+        const url = await fetchAndSaveTelegramBotAvatar(slot.botToken, uid, c, Boolean(options?.force));
+        if (url && url !== prev) updated += 1;
+      }
+    }
+
+    // 4. Meta Messenger & Instagram profile pictures via Graph API
+    const metaCandidates = candidates
+      .filter((c) => (c.platform === 'messenger' || c.platform === 'instagram') && (options?.force || !c.avatarUrl))
+      .slice(0, 15);
+    for (const c of metaCandidates) {
+      const plat = c.platform === 'instagram' ? 'instagram' : 'messenger';
+      const conn =
+        (c.platformConnectionId
+          ? omnichannelStore.connections.find((x) => x.id === c.platformConnectionId && x.status === 'active')
+          : undefined) ||
+        omnichannelStore.connections.find((x) => x.platform === plat && x.status === 'active');
+      const token = String(conn?.credentials?.accessToken || '').trim();
+      const senderId = String(c.customFields?.platformId || c.telegramUid || '').trim();
+      if (!token || !senderId) continue;
+      checked += 1;
+      const prev = c.avatarUrl;
+      const url = await fetchAndSaveMetaAvatar(plat, senderId, token, c, Boolean(options?.force));
+      if (url && url !== prev) updated += 1;
+    }
+  } finally {
+    avatarRefreshInFlight = false;
+  }
+  return { updated, checked };
+}
+
 function recordIncomingCustomerMessage(params: {
   sessionId: string;
   sessionLabel: string;
@@ -19382,6 +19830,7 @@ function recordIncomingCustomerMessage(params: {
   senderUsername?: string;
   senderPhone?: string;
   senderAccessHash?: string;
+  senderAvatarUrl?: string;
   senderEmail?: string;
   senderName: string;
   text: string;
@@ -19425,6 +19874,7 @@ function recordIncomingCustomerMessage(params: {
       telegramUsername: params.senderUsername || undefined,
       telegramUid: params.senderId || undefined,
       telegramAccessHash: params.senderAccessHash || undefined,
+      ...(params.senderAvatarUrl ? { avatarUrl: params.senderAvatarUrl, avatarUpdatedAt: params.timestamp } : {}),
       hasTelegram: effectivePlatform === 'telegram',
       telegramStatus: 'active',
       lastSeen: 'Just now',
@@ -19457,6 +19907,16 @@ function recordIncomingCustomerMessage(params: {
     }
     if (params.senderAccessHash) {
       contact.telegramAccessHash = params.senderAccessHash;
+    }
+    if (params.senderAvatarUrl && contact.avatarUrl !== params.senderAvatarUrl) {
+      contact.avatarUrl = params.senderAvatarUrl;
+      contact.avatarUpdatedAt = params.timestamp;
+      broadcastEvent('contact:avatar_updated', {
+        contactId: contact.id,
+        avatarUrl: contact.avatarUrl,
+        avatarUpdatedAt: contact.avatarUpdatedAt,
+        ts: Date.now(),
+      });
     }
     if (params.senderEmail && !contact.email) {
       contact.email = params.senderEmail;
@@ -20610,7 +21070,7 @@ function loadOmnichannelStore(): OmnichannelStoreData {
 
 function saveOmnichannelStore() {
   try {
-    fs.writeFileSync(OMNICHANNEL_STORE_PATH, JSON.stringify(omnichannelStore, null, 2), { mode: 0o600 });
+    fs.writeFileSync(OMNICHANNEL_STORE_PATH, JSON.stringify(omnichannelStore), { mode: 0o600 });
   } catch (err) {
     console.warn('[Omnichannel] Failed saving store:', err);
   }
@@ -22869,6 +23329,21 @@ app.post('/api/omnichannel/connections/verify-all', requireIntegrationManagerTok
   });
 });
 
+// Real-time contact profile picture refresh across all connected platforms
+app.post('/api/contacts/avatars/refresh', requireAuthToken, async (req: Request, res: Response) => {
+  const { contactIds, limit, force } = req.body || {};
+  try {
+    const result = await refreshMissingContactAvatars({
+      contactIds: Array.isArray(contactIds) ? contactIds.map((x: unknown) => String(x)).slice(0, 60) : undefined,
+      limit: Number(limit || 30),
+      force: Boolean(force),
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Avatar refresh failed.' });
+  }
+});
+
 // Unified Omnichannel Inbound Customer Reply Webhook / Live Chat Sync
 app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
   const bearerUser = resolveUserFromBearer(req);
@@ -22886,6 +23361,9 @@ app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
     senderPhone,
     senderEmail,
     senderUsername,
+    senderAvatar,
+    senderAvatarUrl,
+    avatarUrl,
     text,
     mediaUrl: rawMediaUrl,
     attachment: rawAttachment,
@@ -22999,6 +23477,10 @@ app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
     msg,
   ];
   saveCrmStore();
+  const incomingAvatarCandidate = String(senderAvatarUrl || senderAvatar || avatarUrl || '').trim();
+  if (incomingAvatarCandidate) {
+    void saveContactAvatarFromUrl(contact, incomingAvatarCandidate);
+  }
   broadcastEvent('inbox:new_message', {
     messageId: msg.id,
     sender: 'contact',
@@ -23033,7 +23515,7 @@ app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
 app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Request, res: Response) => {
   const actorUser = (req as any).authUser as StoredAuthUser;
   const actorRole = normalizeUserRole(actorUser.role);
-  const { platform, contactIds, connectionIds, messageText, markActiveOnSuccess } = req.body || {};
+  const { platform, contactIds, connectionIds, messageText, messageVariants, markActiveOnSuccess } = req.body || {};
   const cleanPlatform = String(platform || '').toLowerCase();
   if (!isOmnichannelPlatform(cleanPlatform)) {
     return res.status(400).json({ success: false, error: 'Valid omnichannel platform is required.' });
@@ -23044,7 +23526,8 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
       error: `Forbidden: Broadcast via ${cleanPlatform.toUpperCase()} is not assigned to your Editor account.`,
     });
   }
-  const safeTemplate = String(messageText || '').trim();
+  const normalizedVariants = normalizeMessageVariants(messageText, messageVariants);
+  const safeTemplate = normalizedVariants[0] || '';
   if (!safeTemplate) {
     return res.status(400).json({ success: false, error: 'Message text is required.' });
   }
@@ -23112,7 +23595,8 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
           return { i, contact, blocked: true };
         }
         const conn = activeConns[i % activeConns.length];
-        const renderedText = renderOmnichannelText(safeTemplate, contact);
+        const rotatedTpl = resolveRotatedTemplate(normalizedVariants, safeTemplate, i);
+        const renderedText = renderOmnichannelText(rotatedTpl, contact);
         const outcome = await dispatchOmnichannelMessage(conn, contact, renderedText);
         return { i, contact, conn, renderedText, outcome };
       })
@@ -28035,7 +28519,7 @@ function loadGlobalProxyStore(): GlobalProxyStoreData {
 
 function saveGlobalProxyStore() {
   try {
-    fs.writeFileSync(PROXY_STORE_PATH, JSON.stringify(globalProxyStore, null, 2), { mode: 0o600 });
+    fs.writeFileSync(PROXY_STORE_PATH, JSON.stringify(globalProxyStore), { mode: 0o600 });
   } catch (err) {
     console.warn('[ProxyPool] Failed saving store:', err);
   }
@@ -28811,7 +29295,7 @@ let moduleWebhooksRegistry: ModuleWebhookEntry[] = loadWebhooksRegistry();
 
 function saveWebhooksRegistry() {
   try {
-    fs.writeFileSync(WEBHOOKS_REGISTRY_PATH, JSON.stringify({ modules: moduleWebhooksRegistry }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(WEBHOOKS_REGISTRY_PATH, JSON.stringify({ modules: moduleWebhooksRegistry }), { mode: 0o600 });
   } catch (err) {
     console.warn('[WebhooksRegistry] Failed saving registry:', err);
   }
@@ -28922,6 +29406,7 @@ function ingestInboundPlatformMessage(params: {
   outgoing?: boolean;
   timestamp?: string;
   autoCreateContact: boolean;
+  senderAvatarUrl?: string;
   attachment?: NormalizedChatAttachment;
   mediaUrl?: string;
 }) {
@@ -29049,6 +29534,16 @@ function ingestInboundPlatformMessage(params: {
     contact.customFields = { ...(contact.customFields || {}), platformId: String(params.senderId) };
     if (!contact.telegramUid) contact.telegramUid = `${effectivePlatform}_${params.senderId}`;
   }
+  if (params.senderAvatarUrl && contact.avatarUrl !== params.senderAvatarUrl) {
+    contact.avatarUrl = params.senderAvatarUrl;
+    contact.avatarUpdatedAt = nowIso;
+    broadcastEvent('contact:avatar_updated', {
+      contactId: contact.id,
+      avatarUrl: contact.avatarUrl,
+      avatarUpdatedAt: contact.avatarUpdatedAt,
+      ts: Date.now(),
+    });
+  }
   contact.lastSeen = `${isOutgoing ? 'Sent' : 'Inbound'} via ${effectivePlatform.toUpperCase()}`;
   contact.isArchived = false;
   if (isOptOut) {
@@ -29125,6 +29620,7 @@ function extractInboundEventsFromWebhookPayload(
   timestamp?: string;
   attachment?: NormalizedChatAttachment;
   mediaUrl?: string;
+  senderAvatarUrl?: string;
   waMediaId?: string;
 }> {
   const out: Array<{
@@ -29141,6 +29637,7 @@ function extractInboundEventsFromWebhookPayload(
     timestamp?: string;
     attachment?: NormalizedChatAttachment;
     mediaUrl?: string;
+    senderAvatarUrl?: string;
     waMediaId?: string;
   }> = [];
   if (!body || typeof body !== 'object') return out;
@@ -29348,6 +29845,7 @@ function extractInboundEventsFromWebhookPayload(
         platform: 'viber',
         senderId: body.sender?.id ? String(body.sender.id) : undefined,
         senderName: body.sender?.name ? String(body.sender.name) : defaultName,
+        senderAvatarUrl: body.sender?.avatar ? sanitizeSafeMediaUrl(body.sender.avatar) : undefined,
         text: vText,
         externalMessageId: body.message_token ? `viber_${body.message_token}` : undefined,
         ...(vAttach ? { attachment: vAttach } : {}),
@@ -29508,6 +30006,25 @@ function extractInboundEventsFromWebhookPayload(
     const resolvedSenderEmail = body.senderEmail || body.email || senderObj.email;
     const resolvedSenderUsername =
       body.senderUsername || body.username || body.handle || senderObj.username || senderObj.handle;
+    const resolvedSenderAvatarRaw =
+      body.senderAvatarUrl ||
+      body.senderAvatar ||
+      body.avatarUrl ||
+      body.avatar ||
+      body.profilePic ||
+      body.profile_pic ||
+      body.photoUrl ||
+      nested.avatarUrl ||
+      nested.avatar ||
+      senderObj.avatar_url ||
+      senderObj.avatar ||
+      senderObj.profile_pic ||
+      senderObj.profilePic ||
+      senderObj.picture ||
+      senderObj.photo_url;
+    const resolvedSenderAvatarUrl = resolvedSenderAvatarRaw
+      ? sanitizeSafeMediaUrl(String(resolvedSenderAvatarRaw))
+      : undefined;
 
     out.push({
       platform: body.platform ? String(body.platform).toLowerCase() : undefined,
@@ -29516,6 +30033,7 @@ function extractInboundEventsFromWebhookPayload(
       senderPhone: resolvedSenderPhone ? String(resolvedSenderPhone) : undefined,
       senderEmail: resolvedSenderEmail ? String(resolvedSenderEmail) : undefined,
       senderUsername: resolvedSenderUsername ? String(resolvedSenderUsername) : undefined,
+      ...(resolvedSenderAvatarUrl ? { senderAvatarUrl: resolvedSenderAvatarUrl } : {}),
       text: genericText,
       outgoing: Boolean(body.outgoing || nested.outgoing),
       timestamp: normalizeTs(body.timestamp || nested.timestamp || msgObj.timestamp),
@@ -29736,6 +30254,27 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
           (peerUsername ? `@${peerUsername}` : '') ||
           peerPhone ||
           `Telegram User ${peerId}`;
+        let peerAvatarUrl: string | undefined;
+        try {
+          if (ent.photo?.photoId) {
+            const pIdStr = String(ent.photo.photoId?.toString?.() || ent.photo.photoId);
+            const avSeed = `avatar:mtproto:${peerId}:${pIdStr}`;
+            const avName = `${crypto.createHash('sha256').update(avSeed).digest('hex').slice(0, 32)}.jpg`;
+            const avPath = path.resolve(MEDIA_STORE_DIR, avName);
+            if (avPath.startsWith(MEDIA_STORE_DIR + path.sep) && fs.existsSync(avPath)) {
+              peerAvatarUrl = `/api/media/${avName}`;
+            } else {
+              const avBuf = await Promise.race([
+                client.downloadProfilePhoto(ent, { isBig: false }),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+              ]);
+              if (avBuf && Buffer.isBuffer(avBuf) && avBuf.byteLength > 0 && avBuf.byteLength <= MAX_AVATAR_BYTES && ensureMediaStoreDir()) {
+                fs.writeFileSync(avPath, avBuf);
+                peerAvatarUrl = `/api/media/${avName}`;
+              }
+            }
+          }
+        } catch {}
         const chronological = [...msgs].reverse();
         for (const m of chronological) {
           let txt = String(m?.message || '').trim();
@@ -29755,6 +30294,7 @@ app.post('/api/inbox/sync-live', requireAuthToken, async (req: Request, res: Res
             senderUsername: peerUsername || undefined,
             senderPhone: peerPhone || undefined,
             senderAccessHash: peerAccessHash,
+            senderAvatarUrl: peerAvatarUrl,
             senderName: peerName,
             text: txt,
             isOptOut: !isOut && /^(stop|unsubscribe|cancel|opt[\s-]?out)\b/i.test(txt),
@@ -30250,6 +30790,23 @@ app.post('/api/webhooks/module/:slug', async (req: Request, res: Response) => {
         ...(resolvedEvAttachment ? { attachment: resolvedEvAttachment } : {}),
         ...(resolvedEvMediaUrl ? { mediaUrl: resolvedEvMediaUrl } : {}),
       });
+      if (result && result.contact) {
+        if (ev.senderAvatarUrl) {
+          void saveContactAvatarFromUrl(result.contact, ev.senderAvatarUrl);
+        } else if (
+          !result.contact.avatarUrl &&
+          (targetPlat === 'messenger' || targetPlat === 'instagram') &&
+          ev.senderId &&
+          matchedConn?.credentials?.accessToken
+        ) {
+          void fetchAndSaveMetaAvatar(
+            targetPlat,
+            ev.senderId,
+            String(matchedConn.credentials.accessToken).trim(),
+            result.contact
+          );
+        }
+      }
       if (result && !result.deduplicated) routedCount += 1;
     }
     summary = `Routed ${routedCount} inbound message(s) to Live Chat (${defaultPlatformName.toUpperCase()})${routedCount === 0 && parsedEvents.length > 0 ? ' (deduplicated)' : ''}`;

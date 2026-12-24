@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { copyTextToClipboard } from '../utils/clipboard';
 import {
   Check,
   CheckCircle2,
@@ -308,13 +309,9 @@ export const SecurityAuditPanel: React.FC<SecurityAuditPanelProps> = ({ audit, i
   }
 
   const copyCmd = async (idx: number, cmd: string) => {
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx((prev) => (prev === idx ? null : prev)), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
+    await copyTextToClipboard(cmd);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx((prev) => (prev === idx ? null : prev)), 1800);
   };
 
   return (

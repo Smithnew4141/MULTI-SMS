@@ -14,7 +14,12 @@ import {
   Eye,
   FileSpreadsheet,
   GripVertical,
+  UserPlus,
+  Trash2,
+  X,
 } from 'lucide-react';
+import { BroadcastMessageComposer } from './BroadcastMessageComposer';
+import { BroadcastPreflightModal } from './BroadcastPreflightModal';
 import { ResizableSection } from './ResizableSection';
 import { getSplitRatio, saveSplitRatio } from '../services/layoutService';
 import {
@@ -41,6 +46,7 @@ import {
   canUseIntegrationPlatform,
   getOperationalAccess,
 } from '../utils/rbac';
+import { isContactChannelActive } from '../utils/customerIdentity';
 
 interface OmnichannelBroadcastPanelProps {
   contacts: Contact[];
@@ -57,6 +63,12 @@ interface OmnichannelBroadcastPanelProps {
   onAddContactsToCrm?: (contacts: Partial<Contact>[]) => string[] | void;
   pendingBroadcastImport?: BroadcastImportPayload | null;
   onConsumePendingBroadcastImport?: () => void;
+  broadcastQueueContactIds?: string[];
+  onAddToBroadcastQueue?: (ids: string[]) => void;
+  onRemoveFromBroadcastQueue?: (ids: string[]) => void;
+  onClearBroadcastQueue?: () => void;
+  broadcastCompletionNotice?: string | null;
+  onDismissBroadcastCompletionNotice?: () => void;
   onCrmSyncedFromServer?: (payload: { contacts?: Contact[]; chats?: Record<string, any[]> }) => void;
   onNavigateToIntegrations?: () => void;
   onNavigateToLiveChat?: (contactId?: string) => void;
@@ -66,7 +78,7 @@ const SELECTION_PRESETS = [50, 100, 200, 300, 400, 500] as const;
 
 const ALL_BROADCAST_PLATFORMS: Array<{ id: MessagingPlatform; name: string }> = [
   { id: 'telegram', name: 'Telegram' },
-  ...OMNICHANNEL_PLATFORMS.map((p) => ({ id: p.id as MessagingPlatform, name: p.name })),
+  ...OMNICHANNEL_PLATFORMS.map((p) => ({ id: p.id, name: p.name })),
 ];
 
 export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps> = ({
@@ -84,6 +96,12 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   onAddContactsToCrm,
   pendingBroadcastImport,
   onConsumePendingBroadcastImport,
+  broadcastQueueContactIds = [],
+  onAddToBroadcastQueue,
+  onRemoveFromBroadcastQueue,
+  onClearBroadcastQueue,
+  broadcastCompletionNotice = null,
+  onDismissBroadcastCompletionNotice,
   onCrmSyncedFromServer,
   onNavigateToIntegrations,
   onNavigateToLiveChat,
@@ -113,6 +131,12 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   const [messageText, setMessageText] = useState(
     'Hello {{name}}, we have an exclusive update for you. Reply anytime to chat directly with our team!'
   );
+  const [rotationEnabled, setRotationEnabled] = useState(false);
+  const [messageVariants, setMessageVariants] = useState<string[]>([
+    'Hello {{name}}, we have an exclusive update for you. Reply anytime to chat directly with our team!',
+    'Hi {{name}}, reaching out from {{company}} — reply anytime if you would like more details!',
+  ]);
+  const [showPreflightModal, setShowPreflightModal] = useState(false);
   const [dispatching, setDispatching] = useState(false);
   const [lastDispatch, setLastDispatch] = useState<OmnichannelDispatchRecord | null>(null);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
@@ -134,6 +158,29 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   const [isImportingSpreadsheet, setIsImportingSpreadsheet] = useState(false);
   const excelInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  // Import from Contact Management Modal state
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importSearchQuery, setImportSearchQuery] = useState('');
+  const [importPlatformFilter, setImportPlatformFilter] = useState<'all' | MessagingPlatform | 'has_email'>('all');
+  const [importChannelStateFilter, setImportChannelStateFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [importAssigneeFilter, setImportAssigneeFilter] = useState<string>('all');
+  const [importSelectedIds, setImportSelectedIds] = useState<string[]>([]);
+  const [importCustomCount, setImportCustomCount] = useState<string>('50');
+  const [importPageSize, setImportPageSize] = useState<number>(100);
+
+  const broadcastQueueSet = useMemo(
+    () => new Set(broadcastQueueContactIds),
+    [broadcastQueueContactIds]
+  );
+
+  // Keep selectedContactIds aligned when items are cleared from the Broadcast queue
+  useEffect(() => {
+    setSelectedContactIds((prev) => {
+      const next = prev.filter((id) => broadcastQueueSet.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [broadcastQueueSet]);
+
   useEffect(() => {
     if (!pendingBroadcastImport) return;
     const ids = Array.isArray(pendingBroadcastImport.contactIds) ? pendingBroadcastImport.contactIds : [];
@@ -142,7 +189,8 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
     setChannelStateFilter('all');
     setAssigneeFilter('all');
     if (ids.length > 0) {
-      setSelectedContactIds(ids);
+      onAddToBroadcastQueue?.(ids);
+      setSelectedContactIds((prev) => Array.from(new Set([...prev, ...ids])));
       setContactPageSize((prev) => Math.max(prev, ids.length + 50));
     }
     if (pendingBroadcastImport.preferredPlatform && pendingBroadcastImport.preferredPlatform !== 'all') {
@@ -152,10 +200,10 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
     }
     setStatusBanner({
       type: 'success',
-      text: `Loaded ${ids.length} contact(s) from "${pendingBroadcastImport.sourceLabel}" into Broadcast and auto-selected them for messaging.`,
+      text: `Imported ${ids.length} contact(s) from "${pendingBroadcastImport.sourceLabel}" into Broadcast. They will be cleared from this list once the broadcast completes (kept safely in Contact Management).`,
     });
     onConsumePendingBroadcastImport?.();
-  }, [pendingBroadcastImport, onConsumePendingBroadcastImport]);
+  }, [pendingBroadcastImport, onConsumePendingBroadcastImport, onAddToBroadcastQueue]);
 
   // Assign Selected Contacts to Designated User
   const assignableUsers = useMemo(
@@ -272,23 +320,26 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
     }
   }, [sendPlatform, activeConnectionsForSendPlatform, healthyUserbots]);
 
-  const isContactActive = (c: Contact): boolean => {
-    if (c.channelStatus === 'active') return true;
-    if (c.channelStatus === 'inactive') return false;
-    return c.telegramStatus === 'active';
-  };
+  const queuedContacts = useMemo(
+    () => contacts.filter((c) => !c.isArchived && broadcastQueueSet.has(c.id)),
+    [contacts, broadcastQueueSet]
+  );
+
+  const totalCrmContactsCount = useMemo(
+    () => contacts.filter((c) => !c.isArchived).length,
+    [contacts]
+  );
 
   const filteredContacts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return contacts.filter((c) => {
-      if (c.isArchived) return false;
+    return queuedContacts.filter((c) => {
       const p: MessagingPlatform = c.platform || 'telegram';
       if (platformFilter === 'has_email') {
         if (!c.email && c.customFields?.categoryPlatform !== 'email') return false;
       } else if (platformFilter !== 'all' && p !== platformFilter) {
         return false;
       }
-      const active = isContactActive(c);
+      const active = isContactChannelActive(c);
       if (channelStateFilter === 'active' && !active) return false;
       if (channelStateFilter === 'inactive' && active) return false;
       if (assigneeFilter === 'unassigned' && c.assignedModeratorId) return false;
@@ -303,7 +354,63 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         (c.email || '').toLowerCase().includes(q)
       );
     });
-  }, [contacts, searchQuery, platformFilter, channelStateFilter, assigneeFilter]);
+  }, [queuedContacts, searchQuery, platformFilter, channelStateFilter, assigneeFilter]);
+
+  const importModalContacts = useMemo(() => {
+    const q = importSearchQuery.trim().toLowerCase();
+    return contacts.filter((c) => {
+      if (c.isArchived) return false;
+      const p: MessagingPlatform = c.platform || 'telegram';
+      if (importPlatformFilter === 'has_email') {
+        if (!c.email && c.customFields?.categoryPlatform !== 'email') return false;
+      } else if (importPlatformFilter !== 'all' && p !== importPlatformFilter) {
+        return false;
+      }
+      const active = isContactChannelActive(c);
+      if (importChannelStateFilter === 'active' && !active) return false;
+      if (importChannelStateFilter === 'inactive' && active) return false;
+      if (importAssigneeFilter === 'unassigned' && c.assignedModeratorId) return false;
+      if (importAssigneeFilter !== 'all' && importAssigneeFilter !== 'unassigned' && c.assignedModeratorId !== importAssigneeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.phoneNumber.toLowerCase().includes(q) ||
+        (c.company || '').toLowerCase().includes(q) ||
+        (c.email || '').toLowerCase().includes(q)
+      );
+    });
+  }, [contacts, importSearchQuery, importPlatformFilter, importChannelStateFilter, importAssigneeFilter]);
+
+  const importSelectedSet = useMemo(() => new Set(importSelectedIds), [importSelectedIds]);
+
+  const openImportModal = () => {
+    setImportSearchQuery('');
+    setImportPlatformFilter('all');
+    setImportChannelStateFilter('all');
+    setImportAssigneeFilter('all');
+    setImportSelectedIds([]);
+    setImportPageSize(100);
+    setShowImportModal(true);
+  };
+
+  const handleConfirmImportFromCrm = () => {
+    if (importSelectedIds.length === 0) return;
+    onAddToBroadcastQueue?.(importSelectedIds);
+    setSelectedContactIds((prev) => Array.from(new Set([...prev, ...importSelectedIds])));
+    setContactPageSize((prev) => Math.max(prev, queuedContacts.length + importSelectedIds.length + 20));
+    setSearchQuery('');
+    setPlatformFilter('all');
+    setChannelStateFilter('all');
+    setAssigneeFilter('all');
+    setStatusBanner({
+      type: 'success',
+      text: `Imported ${importSelectedIds.length} contact(s) from Contact Management into Broadcast. They will automatically clear from this list once the broadcast completes (never deleted from Contact Management).`,
+    });
+    setShowImportModal(false);
+    setImportSelectedIds([]);
+  };
 
   const selectedSet = useMemo(() => new Set(selectedContactIds), [selectedContactIds]);
 
@@ -323,7 +430,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
     setSelectedContactIds(picked);
     setStatusBanner({
       type: 'success',
-      text: `Selected ${picked.length} contact(s) from Contact Management (${filteredContacts.length} matching).`,
+      text: `Selected ${picked.length} contact(s) from the Broadcast queue (${filteredContacts.length} matching).`,
     });
   };
 
@@ -381,19 +488,67 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   }, [connections, userbotSessions, botStatus]);
 
   const previewContact = useMemo(() => {
-    const firstSelected = contacts.find((c) => selectedContactIds.includes(c.id));
-    return firstSelected || contacts[0] || null;
-  }, [contacts, selectedContactIds]);
+    const firstSelected = queuedContacts.find((c) => selectedContactIds.includes(c.id));
+    return firstSelected || queuedContacts[0] || contacts[0] || null;
+  }, [queuedContacts, contacts, selectedContactIds]);
 
-  const renderedMessagePreview = useMemo(() => {
-    const sampleName = previewContact?.name || 'Customer';
-    const samplePhone = previewContact?.phoneNumber || '+14155550199';
-    const sampleCompany = previewContact?.company || 'TelePulse Client';
-    return messageText
-      .replace(/\{\{name\}\}/gi, sampleName)
-      .replace(/\{\{phone\}\}/gi, samplePhone)
-      .replace(/\{\{company\}\}/gi, sampleCompany);
-  }, [messageText, previewContact]);
+  const effectiveVariants = useMemo(() => {
+    if (!rotationEnabled) {
+      return messageText.trim() ? [messageText.trim()] : [];
+    }
+    return messageVariants.map((v) => v.trim()).filter(Boolean);
+  }, [rotationEnabled, messageText, messageVariants]);
+
+  const preflightStats = useMemo(() => {
+    const selectedContacts = contacts.filter((c) => selectedSet.has(c.id));
+    let activeCount = 0;
+    let inactiveCount = 0;
+    let optedOutCount = 0;
+    for (const c of selectedContacts) {
+      if (c.optInStatus === 'opted_out' || c.optInStatus === 'dnc_suppressed') {
+        optedOutCount += 1;
+      }
+      if (isContactChannelActive(c)) activeCount += 1;
+      else inactiveCount += 1;
+    }
+    const deliverable = Math.max(0, selectedContacts.length - optedOutCount);
+    const senderAccountCount =
+      sendPlatform === 'telegram'
+        ? telegramEngine === 'bot_api'
+          ? Math.max(1, activeTelegramBots.length)
+          : Math.max(1, selectedTelegramSessionIds.length || healthyUserbots.length)
+        : Math.max(1, selectedConnectionIds.length || activeConnectionsForSendPlatform.length);
+    // Estimate: Telegram uses ~3s avg delay per message across pool; omnichannel sends batches of 4 (~0.7s/batch)
+    const estimatedSeconds =
+      sendPlatform === 'telegram'
+        ? Math.ceil((deliverable * 3) / senderAccountCount)
+        : Math.ceil(deliverable / 4) * 1.2;
+    return {
+      totalSelected: selectedContacts.length,
+      activeCount,
+      inactiveCount,
+      optedOutCount,
+      senderAccountCount,
+      estimatedSeconds,
+    };
+  }, [
+    contacts,
+    selectedSet,
+    sendPlatform,
+    telegramEngine,
+    activeTelegramBots.length,
+    selectedTelegramSessionIds.length,
+    healthyUserbots.length,
+    selectedConnectionIds.length,
+    activeConnectionsForSendPlatform.length,
+  ]);
+
+  const previewContactsList = useMemo(() => {
+    const selected = queuedContacts.filter((c) => selectedSet.has(c.id));
+    if (selected.length > 0) return selected.slice(0, 3);
+    if (queuedContacts.length > 0) return queuedContacts.slice(0, 3);
+    return contacts.slice(0, 3);
+  }, [queuedContacts, selectedSet, contacts]);
 
   const handleSyncAndSelectOptInLeads = () => {
     if (activeOptInLeads.length === 0) {
@@ -459,17 +614,20 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         new Set([...matchedIds, ...(Array.isArray(createdOrMergedIds) ? createdOrMergedIds : [])])
       );
       if (combinedIds.length > 0) {
+        onAddToBroadcastQueue?.(combinedIds);
         setSelectedContactIds(combinedIds);
       }
       setStatusBanner({
         type: 'success',
-        text: `Synced ${missingForCrm.length} new Opt-In Lead(s) into CRM and selected ${combinedIds.length || matchedIds.length} contact(s).`,
+        text: `Synced ${missingForCrm.length} new Opt-In Lead(s) into CRM and imported ${combinedIds.length || matchedIds.length} contact(s) into Broadcast.`,
       });
     } else if (matchedIds.length > 0) {
-      setSelectedContactIds(Array.from(new Set(matchedIds)));
+      const uniqueMatched = Array.from(new Set(matchedIds));
+      onAddToBroadcastQueue?.(uniqueMatched);
+      setSelectedContactIds(uniqueMatched);
       setStatusBanner({
         type: 'success',
-        text: `Selected ${matchedIds.length} Opt-In / Promotional user lead(s) for bulk broadcast.`,
+        text: `Imported ${uniqueMatched.length} Opt-In / Promotional user lead(s) into Broadcast and selected them.`,
       });
     } else {
       setStatusBanner({
@@ -637,6 +795,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       setChannelStateFilter('all');
       setAssigneeFilter('all');
       if (Array.isArray(importedIds) && importedIds.length > 0) {
+        onAddToBroadcastQueue?.(importedIds);
         setSelectedContactIds(importedIds);
         setContactPageSize((prev) => Math.max(prev, importedIds.length + 50));
       }
@@ -648,7 +807,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       }
       setStatusBanner({
         type: 'success',
-        text: `Imported ${parsedContacts.length} contact(s) from "${file.name}" into CRM and auto-selected ${Array.isArray(importedIds) ? importedIds.length : parsedContacts.length} contact(s) for Broadcast.`,
+        text: `Imported ${parsedContacts.length} contact(s) from "${file.name}" into Contact Management and queued ${Array.isArray(importedIds) ? importedIds.length : parsedContacts.length} contact(s) for Broadcast.`,
       });
     } catch (err: any) {
       setStatusBanner({
@@ -661,8 +820,13 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
   };
 
   const handleBulkDispatch = async () => {
-    if (!messageText.trim()) {
-      setStatusBanner({ type: 'error', text: 'Enter a bulk message to send.' });
+    if (effectiveVariants.length === 0) {
+      setStatusBanner({
+        type: 'error',
+        text: rotationEnabled
+          ? 'Add at least one non-empty message variant to send.'
+          : 'Enter a bulk message to send.',
+      });
       return;
     }
     if (selectedContactIds.length === 0) {
@@ -670,6 +834,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       return;
     }
 
+    setShowPreflightModal(false);
     setDispatching(true);
     setStatusBanner(null);
 
@@ -694,7 +859,8 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         }
         await onCreateTelegramCampaign({
           name: `Telegram Broadcast (${chosenRecipients.length})`,
-          messageText: messageText.trim(),
+          messageText: effectiveVariants[0],
+          messageVariants: effectiveVariants,
           targetSegment: 'selected_contacts',
           recipientContactIds: chosenRecipients.map((c) => c.id),
           explicitRecipients: chosenRecipients,
@@ -707,10 +873,11 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
           maxDelaySeconds: 4,
           assignedSessionIds: telegramEngine === 'mtproto' ? selectedTelegramSessionIds : undefined,
           autoAppendOptOutFooter: true,
+          clearFromBroadcastOnComplete: true,
         });
         setStatusBanner({
           type: 'success',
-          text: `Telegram broadcast launched for ${chosenRecipients.length} selected contact(s) via ${telegramEngine === 'bot_api' ? 'Bot API' : 'MTProto Userbots'}. Switch to "2. Telegram Campaigns & Recovery" to monitor progress.`,
+          text: `Telegram broadcast launched for ${chosenRecipients.length} selected contact(s) via ${telegramEngine === 'bot_api' ? 'Bot API' : 'MTProto Userbots'}${effectiveVariants.length > 1 ? ` with ${effectiveVariants.length} rotating messages` : ''}. Once completed, they will automatically clear from Broadcast while staying saved in Contact Management.`,
         });
         return;
       }
@@ -740,7 +907,8 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
             selectedConnectionIds.length > 0
               ? selectedConnectionIds
               : activeConnectionsForSendPlatform.map((c) => c.id),
-          messageText: messageText.trim(),
+          messageText: effectiveVariants[0],
+          messageVariants: effectiveVariants,
           markActiveOnSuccess: true,
         }),
       });
@@ -764,15 +932,39 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
       const platformLabel = getPlatformMeta(sendPlatform).name;
       const acctCount = data.dispatch?.connectionIds?.length || 1;
 
+      const dispatchResults: any[] = Array.isArray(data.dispatch?.results) ? data.dispatch.results : [];
+      const clearedContactIds =
+        dispatchResults.length > 0
+          ? dispatchResults
+              .filter((r) => r && (r.status === 'sent' || r.status === 'simulated') && r.contactId)
+              .map((r) => String(r.contactId))
+          : sentCount + simulatedCount > 0
+          ? [...selectedContactIds]
+          : [];
+      const uniqueClearedIds = Array.from(new Set(clearedContactIds));
+      if (uniqueClearedIds.length > 0) {
+        const clearedSet = new Set(uniqueClearedIds);
+        onRemoveFromBroadcastQueue?.(uniqueClearedIds);
+        setSelectedContactIds((prev) => prev.filter((id) => !clearedSet.has(id)));
+      }
+      const clearedSuffix =
+        uniqueClearedIds.length > 0
+          ? ` Cleared ${uniqueClearedIds.length} contact(s) from Broadcast (kept safely in Contact Management).`
+          : '';
+      const keptFailedSuffix =
+        failedCount > 0 && uniqueClearedIds.length > 0
+          ? ` ${failedCount} failed contact(s) stayed in the list for retry.`
+          : '';
+
       if (sentCount > 0 && failedCount === 0 && simulatedCount === 0) {
         setStatusBanner({
           type: 'success',
-          text: `${platformLabel} Live Broadcast: ${sentCount} message(s) delivered across ${acctCount} account(s).`,
+          text: `${platformLabel} Live Broadcast: ${sentCount} message(s) delivered across ${acctCount} account(s).${clearedSuffix}`,
         });
       } else if (sentCount > 0) {
         setStatusBanner({
           type: 'warning',
-          text: `${platformLabel} Broadcast: ${sentCount} live sent, ${simulatedCount} sandbox simulated, ${failedCount} failed${firstError ? ` (${firstError})` : ''}.`,
+          text: `${platformLabel} Broadcast: ${sentCount} live sent, ${simulatedCount} sandbox simulated, ${failedCount} failed${firstError ? ` (${firstError})` : ''}.${clearedSuffix}${keptFailedSuffix}`,
         });
       } else if (simulatedCount > 0) {
         const setupHint =
@@ -791,7 +983,7 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
             : 'Attach a Custom Bridge / Webhook URL in Integrations';
         setStatusBanner({
           type: 'warning',
-          text: `${platformLabel} Sandbox Only (0 real messages delivered): ${simulatedCount} message(s) logged locally because the selected account(s) are in Sandbox/Login-only mode. ${setupHint} to send live messages.`,
+          text: `${platformLabel} Sandbox Only (0 real messages delivered): ${simulatedCount} message(s) logged locally because the selected account(s) are in Sandbox/Login-only mode. ${setupHint} to send live messages.${clearedSuffix}`,
         });
       } else {
         setStatusBanner({
@@ -808,6 +1000,24 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
 
   return (
     <div className="space-y-4">
+      {broadcastCompletionNotice && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{broadcastCompletionNotice}</span>
+          </div>
+          {onDismissBroadcastCompletionNotice && (
+            <button
+              type="button"
+              onClick={onDismissBroadcastCompletionNotice}
+              className="text-[11px] opacity-75 hover:opacity-100"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
       {statusBanner && (
         <div
           className={`flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border text-xs font-medium ${
@@ -849,18 +1059,32 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         >
         <div className="h-full rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-sky-500" />
-              <h2 className="text-sm font-bold text-neutral-900 dark:text-white">
-                Contact List ({filteredContacts.length})
-              </h2>
-              {selectedContactIds.length > 0 && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500 text-white">
-                  {selectedContactIds.length} Selected
-                </span>
-              )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Users className="w-4 h-4 text-sky-500 shrink-0" />
+                <h2 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Contact List ({filteredContacts.length})
+                </h2>
+                {selectedContactIds.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-sky-500 text-white">
+                    {selectedContactIds.length} Selected
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-neutral-500 mt-0.5">
+                Imported contacts auto-clear here after broadcast completes — all contacts stay saved in Contact Management ({totalCrmContactsCount}).
+              </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={openImportModal}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/10 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-500/20"
+                title="Import contacts from Contact Management into this Broadcast queue"
+              >
+                <UserPlus className="w-3 h-3" />
+                <span>Import Contacts</span>
+              </button>
               <input
                 ref={excelInputRef}
                 type="file"
@@ -878,6 +1102,24 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                 >
                   <FileSpreadsheet className="w-3 h-3" />
                   <span>{isImportingSpreadsheet ? 'Importing...' : 'Import Excel / CSV'}</span>
+                </button>
+              )}
+              {queuedContacts.length > 0 && onClearBroadcastQueue && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearBroadcastQueue();
+                    setSelectedContactIds([]);
+                    setStatusBanner({
+                      type: 'success',
+                      text: 'Broadcast list cleared. All contacts remain safely saved in Contact Management.',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20"
+                  title="Clear Broadcast list only (does not delete contacts from Contact Management)"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Clear List</span>
                 </button>
               )}
               <button
@@ -1028,14 +1270,66 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
 
           {/* Contact Rows */}
           <div className="max-h-[460px] overflow-y-auto divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-xl">
-            {filteredContacts.length === 0 ? (
-              <div className="p-8 text-center text-xs text-neutral-500">
-                No contacts in Contact Management match your filters.
+            {queuedContacts.length === 0 ? (
+              <div className="p-8 text-center space-y-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center mx-auto">
+                  <UserPlus className="w-5 h-5 text-sky-500" />
+                </div>
+                <div className="space-y-1 max-w-sm mx-auto">
+                  <p className="text-xs font-bold text-neutral-800 dark:text-neutral-200">
+                    No contacts imported for broadcast yet
+                  </p>
+                  <p className="text-[11px] text-neutral-500 leading-relaxed">
+                    Import selected contacts from Contact Management (or upload Excel/CSV). They will clear from this list automatically once the broadcast completes, while remaining safely stored in your database.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={openImportModal}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-sm"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Import from Contact Management ({totalCrmContactsCount})</span>
+                  </button>
+                  {onAddContactsToCrm && (
+                    <button
+                      type="button"
+                      onClick={() => excelInputRef.current?.click()}
+                      disabled={isImportingSpreadsheet}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 text-xs font-semibold"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      <span>Import Excel / CSV</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : filteredContacts.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                  No imported broadcast contacts match your filters.
+                </p>
+                <p className="text-[11px] text-neutral-500">
+                  Reset search or filter dropdowns to view all queued recipients.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setPlatformFilter('all');
+                    setChannelStateFilter('all');
+                    setAssigneeFilter('all');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                >
+                  <span>Clear Filters</span>
+                </button>
               </div>
             ) : (
               filteredContacts.slice(0, contactPageSize).map((contact) => {
                 const isSelected = selectedSet.has(contact.id);
-                const contactActive = isContactActive(contact);
+                const contactActive = isContactChannelActive(contact);
                 const contactPlatform: MessagingPlatform = contact.platform || 'telegram';
                 const assignedUser = allUsers.find((u) => u.id === contact.assignedModeratorId);
 
@@ -1121,6 +1415,20 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
                           className="p-1.5 rounded-md border border-neutral-200 dark:border-neutral-700 text-sky-600 dark:text-sky-400 hover:bg-sky-500/10"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+
+                      {onRemoveFromBroadcastQueue && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onRemoveFromBroadcastQueue([contact.id]);
+                            setSelectedContactIds((prev) => prev.filter((id) => id !== contact.id));
+                          }}
+                          title="Remove from Broadcast list (keeps contact in Contact Management)"
+                          className="p-1.5 rounded-md border border-neutral-200 dark:border-neutral-700 text-neutral-400 hover:text-rose-500 hover:border-rose-500/40 hover:bg-rose-500/10"
+                        >
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
@@ -1411,61 +1719,29 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
               </div>
             )}
 
-            {/* Message Composer */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-semibold text-neutral-500">
-                  Bulk Message Content
-                </label>
-                <div className="flex items-center gap-1">
-                  {['{{name}}', '{{phone}}', '{{company}}'].map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() => setMessageText((prev) => `${prev} ${tag}`)}
-                      className="text-[10px] px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-mono hover:bg-sky-500/20"
-                    >
-                      {tag}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <textarea
-                rows={4}
-                value={messageText}
-                onChange={(e) => setMessageText(e.target.value)}
-                placeholder="Write bulk message for selected contacts..."
-                className="w-full px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-xs"
-              />
-              {messageText.trim() && (
-                <div className="mt-2 p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-950/70 text-[11px]">
-                  <div className="flex items-center justify-between text-neutral-500 mb-1">
-                    <span className="inline-flex items-center gap-1 font-semibold">
-                      <Eye className="w-3 h-3 text-sky-500" />
-                      <span>
-                        Live Preview ({previewContact ? previewContact.name : 'Sample Recipient'})
-                      </span>
-                    </span>
-                    <span className="tabular-nums">{renderedMessagePreview.length} chars</span>
-                  </div>
-                  <p className="text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap break-words leading-relaxed">
-                    {renderedMessagePreview}
-                  </p>
-                </div>
-              )}
-            </div>
+            {/* Message Composer with Templates & Multi-Message Rotation */}
+            <BroadcastMessageComposer
+              sendPlatform={sendPlatform}
+              messageText={messageText}
+              onChangeMessageText={setMessageText}
+              rotationEnabled={rotationEnabled}
+              onChangeRotationEnabled={setRotationEnabled}
+              messageVariants={messageVariants}
+              onChangeMessageVariants={setMessageVariants}
+              previewContacts={previewContactsList}
+            />
 
             <button
               type="button"
-              disabled={dispatching || selectedContactIds.length === 0}
-              onClick={() => void handleBulkDispatch()}
+              disabled={dispatching || selectedContactIds.length === 0 || effectiveVariants.length === 0}
+              onClick={() => setShowPreflightModal(true)}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm"
             >
               <Send className="w-4 h-4" />
               <span>
                 {dispatching
                   ? `Sending via ${getPlatformMeta(sendPlatform).name}...`
-                  : `Send ${getPlatformMeta(sendPlatform).name} Bulk Message (${selectedContactIds.length} Selected)`}
+                  : `Review & Send ${getPlatformMeta(sendPlatform).name} (${selectedContactIds.length} Selected${effectiveVariants.length > 1 ? ` · ${effectiveVariants.length}x` : ''})`}
               </span>
             </button>
           </div>
@@ -1589,6 +1865,249 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
           )}
         </div>
       </div>
+
+      {/* Import from Contact Management Modal */}
+      {showImportModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={() => setShowImportModal(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 px-5 py-4 border-b border-neutral-200 dark:border-neutral-800">
+              <div>
+                <h3 className="text-sm font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-sky-500" />
+                  <span>Import Contacts from Contact Management</span>
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  Select contacts to copy into Broadcast. Once the broadcast finishes, they are cleared from Broadcast while staying saved in Contact Management.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 space-y-2.5 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-950/40">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={importSearchQuery}
+                    onChange={(e) => setImportSearchQuery(e.target.value)}
+                    placeholder="Search Contact Management..."
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                  />
+                </div>
+                <select
+                  value={importPlatformFilter}
+                  onChange={(e) => setImportPlatformFilter(e.target.value as 'all' | MessagingPlatform | 'has_email')}
+                  className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                >
+                  <option value="all">All Platforms</option>
+                  {visibleBroadcastPlatforms.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.id === 'messenger' ? 'Facebook / Messenger' : p.name}
+                    </option>
+                  ))}
+                  <option value="has_email">Email Contacts</option>
+                </select>
+                <select
+                  value={importChannelStateFilter}
+                  onChange={(e) => setImportChannelStateFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                  className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                >
+                  <option value="all">All Status</option>
+                  <option value="active">Active</option>
+                  <option value="inactive">Inactive</option>
+                </select>
+                <select
+                  value={importAssigneeFilter}
+                  onChange={(e) => setImportAssigneeFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                >
+                  <option value="all">All Users</option>
+                  <option value="unassigned">Unassigned</option>
+                  {assignableUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-[11px] font-semibold text-neutral-500 mr-1">Quick Select:</span>
+                {SELECTION_PRESETS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setImportSelectedIds(importModalContacts.slice(0, n).map((c) => c.id))}
+                    className="px-2 py-0.5 rounded-md bg-neutral-200/70 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-sky-500/20 hover:text-sky-600 font-semibold"
+                  >
+                    {n}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  value={importCustomCount}
+                  onChange={(e) => setImportCustomCount(e.target.value)}
+                  className="w-16 px-2 py-0.5 rounded-md border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const n = Math.max(0, Math.floor(Number(importCustomCount) || 0));
+                    setImportSelectedIds(importModalContacts.slice(0, n).map((c) => c.id));
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-neutral-800 text-white font-semibold hover:bg-neutral-700"
+                >
+                  Select N
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportSelectedIds(importModalContacts.map((c) => c.id))}
+                  className="px-2 py-0.5 rounded-md text-sky-600 dark:text-sky-400 font-semibold hover:underline"
+                >
+                  Select All ({importModalContacts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportSelectedIds([])}
+                  className="px-2 py-0.5 rounded-md text-neutral-500 hover:underline"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-neutral-200 dark:divide-neutral-800">
+              {importModalContacts.length === 0 ? (
+                <div className="p-10 text-center text-xs text-neutral-500">
+                  No contacts in Contact Management match your filters.
+                </div>
+              ) : (
+                importModalContacts.slice(0, importPageSize).map((contact) => {
+                  const checked = importSelectedSet.has(contact.id);
+                  const alreadyQueued = broadcastQueueSet.has(contact.id);
+                  const contactPlatform: MessagingPlatform = contact.platform || 'telegram';
+                  return (
+                    <label
+                      key={contact.id}
+                      className={`flex items-center justify-between gap-3 px-5 py-2.5 text-xs cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-sky-50/70 dark:bg-sky-950/30'
+                          : 'hover:bg-neutral-50 dark:hover:bg-neutral-800/40'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setImportSelectedIds((prev) =>
+                              prev.includes(contact.id)
+                                ? prev.filter((id) => id !== contact.id)
+                                : [...prev, contact.id]
+                            )
+                          }
+                          className="w-4 h-4 rounded border-neutral-400 text-sky-600 focus:ring-sky-500 shrink-0"
+                        />
+                        <ContactPlatformStatus
+                          platform={contactPlatform}
+                          isActive={isContactChannelActive(contact)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-semibold text-neutral-900 dark:text-white truncate">
+                              {contact.name}
+                            </span>
+                            <span className="text-[10px] text-neutral-400">
+                              ({getPlatformMeta(contactPlatform).name})
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-neutral-500 font-mono truncate">
+                            {contact.phoneNumber}
+                            {contact.email && contact.email !== contact.phoneNumber ? ` • ${contact.email}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      {alreadyQueued && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold shrink-0">
+                          Already in Broadcast
+                        </span>
+                      )}
+                    </label>
+                  );
+                })
+              )}
+              {importModalContacts.length > importPageSize && (
+                <div className="px-5 py-3 flex items-center justify-between text-xs bg-neutral-50/50 dark:bg-neutral-950/40">
+                  <span className="text-neutral-500">
+                    Showing {importPageSize} of {importModalContacts.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImportPageSize((s) => s + 200)}
+                    className="px-3 py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 text-sky-600 dark:text-sky-400 font-semibold hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  >
+                    Show More (+200)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-950/50">
+              <span className="text-xs font-medium text-neutral-600 dark:text-neutral-300">
+                {importSelectedIds.length} contact(s) selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={importSelectedIds.length === 0}
+                  onClick={handleConfirmImportFromCrm}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-bold shadow-sm"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Import {importSelectedIds.length} to Broadcast</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <BroadcastPreflightModal
+        open={showPreflightModal}
+        onClose={() => setShowPreflightModal(false)}
+        onConfirmSend={() => void handleBulkDispatch()}
+        dispatching={dispatching}
+        platform={sendPlatform}
+        totalSelected={preflightStats.totalSelected}
+        activeCount={preflightStats.activeCount}
+        inactiveCount={preflightStats.inactiveCount}
+        optedOutCount={preflightStats.optedOutCount}
+        senderAccountCount={preflightStats.senderAccountCount}
+        variantCount={effectiveVariants.length}
+        estimatedSeconds={preflightStats.estimatedSeconds}
+      />
     </div>
   );
 };

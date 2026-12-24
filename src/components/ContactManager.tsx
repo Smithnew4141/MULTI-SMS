@@ -36,6 +36,7 @@ import {
   Loader2,
   X,
 } from 'lucide-react';
+import { ContactAvatar } from './ContactAvatar';
 import {
   Contact,
   LeadStage,
@@ -74,6 +75,7 @@ import {
 import {
   DuplicateContactGroup,
   findDuplicateContactGroups,
+  isContactChannelActive,
 } from '../utils/customerIdentity';
 import { DuplicateContactsModal } from './contacts/DuplicateContactsModal';
 
@@ -108,6 +110,12 @@ interface ContactManagerProps {
   onSendToTelethonEngine?: (targets: TelethonQueuedTarget[]) => void;
   onSendToBroadcast?: (selectedContacts: Contact[]) => void;
   onSendToCampaign?: (selectedContacts: Contact[]) => void;
+  onScheduleUndo?: (item: {
+    label: string;
+    detail?: string;
+    onUndo: () => void;
+    onCommit: () => void;
+  }) => void;
 }
 
 const DEFAULT_CONTACT_GROUPS: ContactGroup[] = [
@@ -146,6 +154,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   onSendToTelethonEngine,
   onSendToBroadcast,
   onSendToCampaign,
+  onScheduleUndo,
 }) => {
   const t = translations.en;
   const canAssignContacts = canAssignContactsToTeam(currentUser);
@@ -362,57 +371,67 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   const [audienceNameInput, setAudienceNameInput] = useState('');
   const [audienceSavedToast, setAudienceSavedToast] = useState<string | null>(null);
 
-  // Filtered Contacts
-  const isContactChannelActive = (c: Contact) => {
-    if (c.channelStatus === 'active') return true;
-    if (c.channelStatus === 'inactive') return false;
-    return c.telegramStatus === 'active';
-  };
+  // Filtered Contacts (memoized for snappy typing & selection)
+  const filteredContacts = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return contacts.filter((c) => {
+      const matchesSearch =
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        c.phoneNumber.includes(searchQuery) ||
+        (c.company && c.company.toLowerCase().includes(q)) ||
+        (c.telegramUsername && c.telegramUsername.toLowerCase().includes(q));
 
-  const filteredContacts = contacts.filter((c) => {
-    const matchesSearch =
-      c.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.phoneNumber.includes(searchQuery) ||
-      (c.company && c.company.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (c.telegramUsername && c.telegramUsername.toLowerCase().includes(searchQuery.toLowerCase()));
+      const matchesStage = selectedStage === 'all' || c.stage === selectedStage;
+      const matchesOptIn = selectedOptIn === 'all' || c.optInStatus === selectedOptIn;
+      const matchesTelegram =
+        selectedTelegramFilter === 'all' ||
+        (selectedTelegramFilter === 'verified' && c.hasTelegram) ||
+        (selectedTelegramFilter === 'unverified' && !c.hasTelegram);
+      const contactPlatform: MessagingPlatform = c.platform || 'telegram';
+      if (operationalAccess === 'assigned' && !canUseIntegrationPlatform(currentUser, contactPlatform)) {
+        return false;
+      }
+      const matchesPlatform =
+        selectedPlatformFilter === 'all' || contactPlatform === selectedPlatformFilter;
+      const activeCh = isContactChannelActive(c);
+      const matchesChannelStatus =
+        selectedChannelStatusFilter === 'all' ||
+        (selectedChannelStatusFilter === 'active' && activeCh) ||
+        (selectedChannelStatusFilter === 'inactive' && !activeCh);
+      const matchesAssignee =
+        selectedAssigneeFilter === 'all' ||
+        (selectedAssigneeFilter === 'unassigned' && !c.assignedModeratorId) ||
+        (selectedAssigneeFilter !== 'unassigned' && c.assignedModeratorId === selectedAssigneeFilter);
+      const matchesGroup =
+        selectedGroupFilter === 'all' ||
+        c.group === selectedGroupFilter ||
+        (c.tags && c.tags.includes(selectedGroupFilter));
 
-    const matchesStage = selectedStage === 'all' || c.stage === selectedStage;
-    const matchesOptIn = selectedOptIn === 'all' || c.optInStatus === selectedOptIn;
-    const matchesTelegram =
-      selectedTelegramFilter === 'all' ||
-      (selectedTelegramFilter === 'verified' && c.hasTelegram) ||
-      (selectedTelegramFilter === 'unverified' && !c.hasTelegram);
-    const contactPlatform: MessagingPlatform = c.platform || 'telegram';
-    if (operationalAccess === 'assigned' && !canUseIntegrationPlatform(currentUser, contactPlatform)) {
-      return false;
-    }
-    const matchesPlatform =
-      selectedPlatformFilter === 'all' || contactPlatform === selectedPlatformFilter;
-    const activeCh = isContactChannelActive(c);
-    const matchesChannelStatus =
-      selectedChannelStatusFilter === 'all' ||
-      (selectedChannelStatusFilter === 'active' && activeCh) ||
-      (selectedChannelStatusFilter === 'inactive' && !activeCh);
-    const matchesAssignee =
-      selectedAssigneeFilter === 'all' ||
-      (selectedAssigneeFilter === 'unassigned' && !c.assignedModeratorId) ||
-      (selectedAssigneeFilter !== 'unassigned' && c.assignedModeratorId === selectedAssigneeFilter);
-    const matchesGroup =
-      selectedGroupFilter === 'all' ||
-      c.group === selectedGroupFilter ||
-      (c.tags && c.tags.includes(selectedGroupFilter));
-
-    return (
-      matchesSearch &&
-      matchesStage &&
-      matchesOptIn &&
-      matchesTelegram &&
-      matchesPlatform &&
-      matchesChannelStatus &&
-      matchesAssignee &&
-      matchesGroup
-    );
-  });
+      return (
+        matchesSearch &&
+        matchesStage &&
+        matchesOptIn &&
+        matchesTelegram &&
+        matchesPlatform &&
+        matchesChannelStatus &&
+        matchesAssignee &&
+        matchesGroup
+      );
+    });
+  }, [
+    contacts,
+    searchQuery,
+    selectedStage,
+    selectedOptIn,
+    selectedTelegramFilter,
+    operationalAccess,
+    currentUser,
+    selectedPlatformFilter,
+    selectedChannelStatusFilter,
+    selectedAssigneeFilter,
+    selectedGroupFilter,
+  ]);
 
   // Export handlers
   const handleExportExcel = () => {
@@ -516,24 +535,63 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   };
 
   const handleDeleteGroup = (grp: ContactGroup) => {
+    const prevGroupsSnapshot = groups;
+    const prevFilterSnapshot = selectedGroupFilter;
+    const affectedContactsSnapshot = contacts
+      .filter(
+        (c) =>
+          c.group === grp.name ||
+          (Array.isArray(c.tags) && c.tags.includes(grp.name))
+      )
+      .map((c) => ({
+        id: c.id,
+        group: c.group,
+        tags: Array.isArray(c.tags) ? [...c.tags] : [],
+      }));
+
     setGroups((prev) => prev.filter((g) => g.id !== grp.id));
     setConfirmDeleteGroupId(null);
     if (selectedGroupFilter === grp.name) {
       setSelectedGroupFilter('all');
     }
-    // Strip deleted group name from contacts carrying it
-    for (const c of contacts) {
-      const hasGroupField = c.group === grp.name;
-      const hasGroupTag = Array.isArray(c.tags) && c.tags.includes(grp.name);
-      if (hasGroupField || hasGroupTag) {
-        onUpdateContact(c.id, {
-          ...(hasGroupField ? { group: undefined } : {}),
-          ...(hasGroupTag ? { tags: c.tags.filter((tItem) => tItem !== grp.name) } : {}),
-        });
+
+    const commitGroupStrip = () => {
+      for (const snap of affectedContactsSnapshot) {
+        const hasGroupField = snap.group === grp.name;
+        const hasGroupTag = snap.tags.includes(grp.name);
+        if (hasGroupField || hasGroupTag) {
+          onUpdateContact(snap.id, {
+            ...(hasGroupField ? { group: undefined } : {}),
+            ...(hasGroupTag ? { tags: snap.tags.filter((tItem) => tItem !== grp.name) } : {}),
+          });
+        }
       }
+    };
+
+    if (onScheduleUndo) {
+      onScheduleUndo({
+        label: `Group "${grp.name}" deleted`,
+        detail:
+          affectedContactsSnapshot.length > 0
+            ? `${affectedContactsSnapshot.length} contact(s) will lose this group label`
+            : 'Click Undo within 5s to restore',
+        onUndo: () => {
+          setGroups(prevGroupsSnapshot);
+          if (prevFilterSnapshot === grp.name) {
+            setSelectedGroupFilter(grp.name);
+          }
+          setAudienceSavedToast(`Restored contact group "${grp.name}".`);
+          setTimeout(() => setAudienceSavedToast(null), 3000);
+        },
+        onCommit: () => {
+          commitGroupStrip();
+        },
+      });
+    } else {
+      commitGroupStrip();
+      setAudienceSavedToast(`Contact group "${grp.name}" deleted.`);
+      setTimeout(() => setAudienceSavedToast(null), 4000);
     }
-    setAudienceSavedToast(`Contact group "${grp.name}" deleted.`);
-    setTimeout(() => setAudienceSavedToast(null), 4000);
   };
 
   // Parse CSV/Excel File with E.164 normalization, merge into existing CRM contacts, Opt-In/Opt-Out compliance & dynamic variable detection
@@ -1713,8 +1771,49 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                 <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/60">
                   {filteredContacts.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-neutral-400">
-                        No contacts match the active filters.
+                      <td colSpan={8} className="py-12 px-4 text-center">
+                        <div className="max-w-sm mx-auto space-y-2.5">
+                          <Users className="w-7 h-7 text-neutral-400 mx-auto" />
+                          <p className="text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                            {contacts.length === 0
+                              ? 'No contacts saved yet'
+                              : 'No contacts match your active filters'}
+                          </p>
+                          <p className="text-[11px] text-neutral-500">
+                            {contacts.length === 0
+                              ? 'Add your first contact manually or import a CSV/Excel list to start messaging.'
+                              : 'Try adjusting your search query, platform, stage, or group filter.'}
+                          </p>
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                            {contacts.length === 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setIsAddModalOpen(true)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add Contact</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchQuery('');
+                                  setSelectedStage('all');
+                                  setSelectedOptIn('all');
+                                  setSelectedTelegramFilter('all');
+                                  setSelectedPlatformFilter('all');
+                                  setSelectedChannelStatusFilter('all');
+                                  setSelectedAssigneeFilter('all');
+                                  setSelectedGroupFilter('all');
+                                }}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-200"
+                              >
+                                <span>Clear Filters</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </td>
                     </tr>
                   ) : (
@@ -1739,7 +1838,13 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                             />
                           </td>
                           <td className="py-3 px-4">
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <ContactAvatar
+                                id={contact.id}
+                                name={contact.name}
+                                avatarUrl={contact.avatarUrl}
+                                size="sm"
+                              />
                               <ContactPlatformStatus
                                 platform={contact.platform || 'telegram'}
                                 isActive={isContactChannelActive(contact)}

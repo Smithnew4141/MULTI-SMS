@@ -529,6 +529,29 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
                 peer_name = f"{first} {last}".strip() or (f"@{peer_username}" if peer_username else "") or peer_phone or f"Telegram User {peer_id}"
                 access_hash = getattr(ent, "access_hash", None)
 
+                peer_avatar_url = ""
+                if download_media:
+                    try:
+                        ent_photo = getattr(ent, "photo", None)
+                        photo_id = getattr(ent_photo, "photo_id", None) if ent_photo is not None else None
+                        if photo_id:
+                            av_hex = _hashlib.sha256(f"avatar:tl:{peer_id}:{photo_id}".encode("utf-8")).hexdigest()[:32]
+                            av_name = f"{av_hex}.jpg"
+                            av_path = os.path.join(media_dir, av_name)
+                            if not os.path.isfile(av_path):
+                                saved_av = await client.download_profile_photo(ent, file=av_path, download_big=False)
+                                if not saved_av or not os.path.isfile(av_path):
+                                    if os.path.isfile(av_path):
+                                        os.remove(av_path)
+                            if os.path.isfile(av_path):
+                                av_size = os.path.getsize(av_path)
+                                if 0 < av_size <= 2 * 1024 * 1024:
+                                    peer_avatar_url = f"/api/media/{av_name}"
+                                else:
+                                    os.remove(av_path)
+                    except Exception:
+                        pass
+
                 msgs = await client.get_messages(ent, limit=per_dialog)
                 for m in reversed(msgs):
                     if m is None:
@@ -668,6 +691,7 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
                             "peerPhone": peer_phone,
                             "peerAccessHash": str(access_hash) if access_hash is not None else "",
                             "peerName": peer_name,
+                            "peerAvatarUrl": peer_avatar_url,
                             "outgoing": is_out,
                             "text": text_val,
                             "timestamp": ts_iso,
@@ -676,6 +700,73 @@ async def handle_action(req: Dict[str, Any]) -> Dict[str, Any]:
                     )
 
             return {"success": True, "messages": items}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+        finally:
+            await client.disconnect()
+
+    if action == "fetch_profile_photos":
+        import hashlib as _hashlib
+
+        limit = max(1, min(60, int(req.get("limit") or 30)))
+        target_ids = {str(x).strip() for x in (req.get("peerIds") or []) if str(x).strip()}
+        target_usernames = {str(x).lstrip("@").strip().lower() for x in (req.get("usernames") or []) if str(x).strip()}
+        media_dir = os.path.join(APP_ROOT, ".telepulse-media")
+        os.makedirs(media_dir, exist_ok=True)
+        client = TelegramClient(
+            StringSession(session_string), api_id, api_hash, proxy=proxy, connection_retries=2, timeout=20
+        )
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                return {"success": False, "error": "Telethon session is not authorized."}
+            photos = []
+            seen_ids = set()
+            async for dlg in client.iter_dialogs(limit=max(limit, 40)):
+                if not dlg.is_user:
+                    continue
+                ent = dlg.entity
+                if getattr(ent, "bot", False) or getattr(ent, "deleted", False):
+                    continue
+                peer_id = str(getattr(ent, "id", "") or dlg.id or "").strip()
+                peer_username = str(getattr(ent, "username", "") or "").lstrip("@").strip().lower()
+                if not peer_id or peer_id in seen_ids:
+                    continue
+                if target_ids or target_usernames:
+                    if peer_id not in target_ids and (not peer_username or peer_username not in target_usernames):
+                        continue
+                ent_photo = getattr(ent, "photo", None)
+                photo_id = getattr(ent_photo, "photo_id", None) if ent_photo is not None else None
+                if not photo_id:
+                    continue
+                seen_ids.add(peer_id)
+                try:
+                    av_hex = _hashlib.sha256(f"avatar:tl:{peer_id}:{photo_id}".encode("utf-8")).hexdigest()[:32]
+                    av_name = f"{av_hex}.jpg"
+                    av_path = os.path.join(media_dir, av_name)
+                    if not os.path.isfile(av_path):
+                        saved_av = await client.download_profile_photo(ent, file=av_path, download_big=False)
+                        if not saved_av or not os.path.isfile(av_path):
+                            if os.path.isfile(av_path):
+                                os.remove(av_path)
+                    if os.path.isfile(av_path):
+                        av_size = os.path.getsize(av_path)
+                        if 0 < av_size <= 2 * 1024 * 1024:
+                            photos.append(
+                                {
+                                    "peerId": peer_id,
+                                    "username": peer_username,
+                                    "phone": normalize_phone(str(getattr(ent, "phone", "") or "")),
+                                    "avatarUrl": f"/api/media/{av_name}",
+                                }
+                            )
+                        else:
+                            os.remove(av_path)
+                except Exception:
+                    continue
+                if len(photos) >= limit:
+                    break
+            return {"success": True, "photos": photos}
         except Exception as exc:
             return {"success": False, "error": str(exc)}
         finally:

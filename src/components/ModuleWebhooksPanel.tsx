@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { ModuleWebhookEntry } from '../types';
 import { openAuthenticatedEventSource } from '../utils/sseClient';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface InlineModuleWebhookCardProps {
   slug: string;
@@ -286,7 +287,7 @@ export const ModuleWebhooksPanel: React.FC<ModuleWebhooksPanelProps> = ({
   }, [activeModule?.slug, activeModule?.settings.customForwardUrl, activeModule?.settings.rateLimitPerMinute]);
 
   const copyText = (key: string, text: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
+    void copyTextToClipboard(text);
     setCopiedKey(key);
     setTimeout(() => setCopiedKey(null), 1600);
   };

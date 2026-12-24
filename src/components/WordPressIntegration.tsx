@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { copyTextToClipboard } from '../utils/clipboard';
 import {
   Globe,
   CheckCircle2,
@@ -68,21 +69,7 @@ export const WordPressIntegration: React.FC<WordPressIntegrationProps> = ({
     : '';
 
   const copyToClipboard = async (text: string, keyName: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try {
-        document.execCommand('copy');
-      } finally {
-        document.body.removeChild(ta);
-      }
-    }
+    await copyTextToClipboard(text);
     setCopiedKey(keyName);
     setTimeout(() => setCopiedKey(null), 2500);
   };

@@ -2175,6 +2175,7 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
               </button>
             </>
           )}
+
           {isTeamManager && (
             <button
               type="button"

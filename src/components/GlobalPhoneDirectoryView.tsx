@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextToClipboard } from '../utils/clipboard';
 import {
   Activity,
   AlertTriangle,
@@ -897,11 +898,9 @@ export const GlobalPhoneDirectoryView: React.FC<GlobalPhoneDirectoryViewProps> =
   };
 
   const copyPhone = (id: string, phone: string) => {
-    try {
-      void navigator.clipboard.writeText(phone);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1500);
-    } catch {}
+    void copyTextToClipboard(phone);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1500);
   };
 
   const selectedRecords = useMemo(
