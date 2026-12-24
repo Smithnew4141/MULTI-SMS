@@ -684,6 +684,7 @@ export default function App() {
   notifDesktopRef.current = notifDesktopEnabled;
   const seenPendingReqIdsRef = useRef<Set<string>>(new Set());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [undoItems, setUndoItems] = useState<UndoToastItem[]>([]);
   const undoTimersRef = useRef<Map<string, number>>(new Map());
   const pendingUndoDeletesRef = useRef<Map<string, UndoToastItem>>(new Map());
@@ -6295,6 +6296,7 @@ export default function App() {
           notificationBell={renderNotificationBell('header')}
           autoHidden={headerAutoHidden}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+          onOpenMobileMenu={() => setMobileSidebarOpen(true)}
         />
       )}
 
@@ -6338,6 +6340,8 @@ export default function App() {
               onSiteLanguageChange={handleSiteLanguageChange}
               isTranslatingSite={isTranslatingSite}
               notificationBell={renderNotificationBell('header', 'right-end')}
+              mobileOpen={mobileSidebarOpen}
+              onCloseMobile={() => setMobileSidebarOpen(false)}
             />
 
             {/* Sidebar-to-Main Content Vertical Drag Handle */}
@@ -6362,8 +6366,8 @@ export default function App() {
           ref={mainContentRef}
           className={
             effectiveTab === 'live_chat'
-              ? 'flex-1 min-h-0 overflow-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
-              : 'flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
+              ? 'flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
+              : 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col bg-neutral-50/60 dark:bg-neutral-950/60 relative'
           }
         >
           {/* Sticky Dismissible Google Maps Quota Exceeded Banner (Case A Demo Project Guard) */}

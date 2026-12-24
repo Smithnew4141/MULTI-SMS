@@ -19,6 +19,7 @@ import {
   User,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import { UserAccount, GoogleContactsSync } from '../types';
 import { translations, SupportedLanguage } from '../translations';
@@ -66,6 +67,8 @@ interface SidebarProps {
   isTranslatingSite?: boolean;
   notificationBell?: React.ReactNode;
   showBrandInSidebar?: boolean;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -92,10 +95,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isTranslatingSite = false,
   notificationBell,
   showBrandInSidebar = false,
+  mobileOpen = false,
+  onCloseMobile,
 }) => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!mobileOpen || !onCloseMobile) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [mobileOpen, onCloseMobile]);
 
   const handleSyncClick = () => {
     if (!onTriggerGoogleSync) return;
@@ -155,21 +169,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navItems = allNavItems.filter((item) => canAccessWorkspaceTab(currentUser, item.id));
   const roleTitle = `${ROLE_LABELS[currentUser.role] || 'Member'} Console`;
 
-  return (
-    <aside
-      style={width ? { width: `${width}px` } : undefined}
-      className={`${width ? '' : 'w-64 '}flex-shrink-0 min-h-0 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex flex-col justify-between select-none transition-[width] duration-75 relative z-[45]`}
-    >
+  const sidebarInner = (isMobileDrawer: boolean) => (
+    <>
       <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3 space-y-1">
-        {/* Compact Top Title shown above the Admin Console bar when the main Header fades out */}
+        {/* Compact Top Title shown above the Admin Console bar when the main Header fades out or inside mobile drawer */}
         <div
-          aria-hidden={!showBrandInSidebar}
+          aria-hidden={!(isMobileDrawer || showBrandInSidebar)}
           className={`overflow-hidden transition-[max-height,opacity,margin,padding] duration-700 ease-in-out ${
-            showBrandInSidebar
+            isMobileDrawer || showBrandInSidebar
               ? 'max-h-20 opacity-100 mb-3 pb-3 border-b border-neutral-200 dark:border-neutral-800'
               : 'max-h-0 opacity-0 mb-0 pb-0 border-b-0 pointer-events-none'
           }`}
         >
+          <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
@@ -191,6 +203,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           </button>
+            {isMobileDrawer && onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                aria-label="Close navigation menu"
+                className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 text-neutral-500 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-neutral-400 dark:text-neutral-500 uppercase">
@@ -203,7 +226,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           return (
             <button
               key={item.id}
-              onClick={() => onSelectTab(item.id)}
+              onClick={() => {
+                onSelectTab(item.id);
+                if (isMobileDrawer && onCloseMobile) onCloseMobile();
+              }}
               className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13px] font-medium leading-tight transition-colors whitespace-nowrap ${
                 isActive
                   ? 'bg-sky-50 dark:bg-sky-950/40 text-sky-600 dark:text-sky-400'
@@ -449,6 +475,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
       </div>
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {/* Desktop sidebar rail */}
+      <aside
+        style={width ? { width: `${width}px` } : undefined}
+        className={`hidden md:flex ${width ? '' : 'w-64 '}flex-shrink-0 min-h-0 border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex-col justify-between select-none transition-[width] duration-75 relative z-[45]`}
+      >
+        {sidebarInner(false)}
+      </aside>
+
+      {/* Mobile slide-over drawer */}
+      {mobileOpen && (
+        <div className="md:hidden fixed inset-0 z-[90] flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
+          <button
+            type="button"
+            aria-label="Close navigation menu backdrop"
+            onClick={onCloseMobile}
+            className="fixed inset-0 bg-black/55 backdrop-blur-[1px]"
+          />
+          <aside className="relative z-10 w-[272px] max-w-[85vw] h-full border-r border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 flex flex-col justify-between select-none shadow-2xl">
+            {sidebarInner(true)}
+          </aside>
+        </div>
+      )}
+    </>
   );
 };

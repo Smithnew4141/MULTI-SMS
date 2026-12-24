@@ -10,6 +10,7 @@ import {
   Trash2,
   SlidersHorizontal,
   Search,
+  Menu,
 } from 'lucide-react';
 import { UserAccount, GoogleContactsSync, TelegramBotConfig } from '../types';
 import { translations, SupportedLanguage } from '../translations';
@@ -49,6 +50,7 @@ interface HeaderProps {
   notificationBell?: React.ReactNode;
   autoHidden?: boolean;
   onOpenCommandPalette?: () => void;
+  onOpenMobileMenu?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -80,6 +82,7 @@ export const Header: React.FC<HeaderProps> = ({
   notificationBell,
   autoHidden = false,
   onOpenCommandPalette,
+  onOpenMobileMenu,
 }) => {
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
@@ -113,10 +116,20 @@ export const Header: React.FC<HeaderProps> = ({
           : 'max-h-28 opacity-100 translate-y-0 overflow-visible'
       }`}
     >
-      <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-4 lg:px-6 py-3 transition-colors">
-      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 sm:gap-3">
-        {/* Left: Quick switcher (Website vs Admin Portal) + Global Search */}
-        <div className="flex items-center justify-start gap-2 min-w-0">
+      <header className="w-full border-b border-neutral-200 dark:border-neutral-800 bg-white/95 dark:bg-neutral-950/95 backdrop-blur-md px-3 sm:px-4 lg:px-6 py-2.5 sm:py-3 transition-colors">
+      <div className="flex items-center justify-between gap-2 sm:grid sm:grid-cols-[1fr_auto_1fr] sm:gap-3">
+        {/* Left: Mobile Drawer Menu + Quick switcher (Website vs Admin Portal) + Global Search */}
+        <div className="flex items-center justify-start gap-1.5 sm:gap-2 min-w-0">
+          {currentUser.role !== 'member' && onOpenMobileMenu && (
+            <button
+              type="button"
+              onClick={onOpenMobileMenu}
+              aria-label="Open navigation menu"
+              className="md:hidden p-1.5 rounded-md border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
           <button
             onClick={onToggleViewMode}
             className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border transition-all whitespace-nowrap ${
@@ -133,7 +146,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={onOpenCommandPalette}
               title="Global Search (Ctrl+K / Cmd+K)"
-              className="flex items-center gap-2 px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-900/70 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:border-sky-500/50 transition-all whitespace-nowrap shrink-0"
+              className="flex items-center gap-2 px-2 sm:px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-800 bg-neutral-50/80 dark:bg-neutral-900/70 text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:border-sky-500/50 transition-all whitespace-nowrap shrink-0"
             >
               <Search className="w-3.5 h-3.5 text-sky-500 shrink-0" />
               <span className="hidden lg:inline">Search...</span>
@@ -145,15 +158,15 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Center: Enlarged Brand Logo with Space Grotesk Wordmark */}
-        <div className="flex items-center justify-center gap-3 shrink-0">
-          <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white font-bold shadow-md shadow-sky-500/25 shrink-0">
-            <Send className="w-6 h-6 -rotate-12 translate-x-0.5" />
+        <div className="flex items-center justify-center gap-2 sm:gap-3 shrink-0 min-w-0">
+          <div className="flex items-center justify-center w-8 h-8 sm:w-11 sm:h-11 rounded-lg sm:rounded-xl bg-gradient-to-br from-sky-400 to-sky-600 text-white font-bold shadow-md shadow-sky-500/25 shrink-0">
+            <Send className="w-4 h-4 sm:w-6 sm:h-6 -rotate-12 translate-x-0.5" />
           </div>
-          <div className="whitespace-nowrap">
-            <div className="font-['Space_Grotesk',sans-serif] font-bold text-xl sm:text-2xl tracking-[0.12em] leading-none text-neutral-900 dark:text-white whitespace-nowrap">
+          <div className="whitespace-nowrap min-w-0">
+            <div className="font-['Space_Grotesk',sans-serif] font-bold text-base sm:text-2xl tracking-[0.06em] sm:tracking-[0.12em] leading-none text-neutral-900 dark:text-white whitespace-nowrap">
               TELEPLUSE
             </div>
-            <div className="mt-1 flex items-center gap-1.5 font-['Plus_Jakarta_Sans',sans-serif] text-[11px] sm:text-xs font-medium tracking-[0.06em] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+            <div className="mt-0.5 sm:mt-1 flex items-center gap-1 sm:gap-1.5 font-['Plus_Jakarta_Sans',sans-serif] text-[10px] sm:text-xs font-medium tracking-[0.03em] sm:tracking-[0.06em] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
               <span>Multi CRM Enterprise</span>
             </div>
@@ -161,7 +174,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Right side controls: Member-only fallback (Sidebar is hidden for members) — other roles have all of these in the left Sidebar footer */}
-        <div className="flex items-center justify-end gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2.5 min-w-0 overflow-x-auto sm:overflow-visible">
           {currentUser.role === 'member' && (
             <>
               {onClearCache && (

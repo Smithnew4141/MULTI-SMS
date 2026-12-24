@@ -210,6 +210,14 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
     });
   }, [resolvedDuplicateGroups]);
 
+  useEffect(() => {
+    const validContactIds = new Set(contacts.map((c) => c.id));
+    setSelectedContactIds((prev) => {
+      const filtered = prev.filter((id) => validContactIds.has(id));
+      return filtered.length === prev.length ? prev : filtered;
+    });
+  }, [contacts]);
+
   const openDuplicatesModal = () => {
     setDupErrorMsg(null);
     setConfirmDupDeleteMode(null);
@@ -373,13 +381,18 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
 
   // Filtered Contacts (memoized for snappy typing & selection)
   const filteredContacts = useMemo(() => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    const qDigits = q.replace(/\D/g, '');
     return contacts.filter((c) => {
+      const phoneDigits = String(c.phoneNumber || '').replace(/\D/g, '');
       const matchesSearch =
         !q ||
         c.name.toLowerCase().includes(q) ||
-        c.phoneNumber.includes(searchQuery) ||
+        c.phoneNumber.toLowerCase().includes(q) ||
+        (qDigits.length >= 2 && phoneDigits.includes(qDigits)) ||
         (c.company && c.company.toLowerCase().includes(q)) ||
+        (c.group && c.group.toLowerCase().includes(q)) ||
+        (c.tags && c.tags.some((t) => t.toLowerCase().includes(q))) ||
         (c.telegramUsername && c.telegramUsername.toLowerCase().includes(q));
 
       const matchesStage = selectedStage === 'all' || c.stage === selectedStage;
@@ -938,308 +951,82 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Module Title Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-neutral-900 p-4 sm:p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-xl font-bold tracking-tight text-neutral-900 dark:text-white flex items-center gap-2">
-              <Users className="w-5 h-5 text-sky-500" />
+      <div className="@container">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 bg-white dark:bg-neutral-900 px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
+          <div className="order-1 shrink-0 min-w-0">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900 dark:text-white flex items-center gap-2 whitespace-nowrap leading-tight">
+              <Users className="w-4 h-4 text-sky-500 shrink-0" />
               <span>Contact Management Module</span>
             </h1>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300">
-              Directory &amp; Groups
-            </span>
-            <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded ${
-              currentUser.role === 'super_admin' || currentUser.role === 'admin'
-                ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400'
-                : currentUser.role === 'editor'
-                ? 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400'
-                : currentUser.role === 'moderator'
-                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
-                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
-            }`}>
-              {currentUser.role === 'super_admin'
-                ? 'Super Admin Mode · Full'
-                : currentUser.role === 'admin'
-                ? 'Admin Mode · Control'
-                : currentUser.role === 'editor'
-                ? 'Editor Mode · Assigned'
-                : currentUser.role === 'moderator'
-                ? 'Moderator Mode'
-                : 'Member Mode'}
-            </span>
-          </div>
-          <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400">
-            Manage your contact directory, organize contact groups, and route leads to team members.
-          </p>
-        </div>
-
-        {/* Live Chat Direct Navigation Link Button */}
-        {onNavigateToLiveChat && currentUser.role !== 'member' && (
-          <button
-            onClick={() => onNavigateToLiveChat()}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors shadow-sm shrink-0"
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-emerald-500" />
-            <span>Open Live Chat Menu</span>
-            <ExternalLink className="w-3 h-3 text-emerald-400 ml-0.5" />
-          </button>
-        )}
-      </div>
-
-      {/* Sub-Tab Navigation Bar */}
-      <div className="flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-800 pb-2 overflow-x-auto">
-        <button
-          onClick={() => setActiveSubTab('directory')}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
-            activeSubTab === 'directory'
-              ? 'bg-sky-600 text-white shadow-sm'
-              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5" />
-          <span>1. Contact List</span>
-          <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-sky-700/50 text-sky-100">
-            {contacts.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('groups')}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
-            activeSubTab === 'groups'
-              ? 'bg-sky-600 text-white shadow-sm'
-              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          <span>2. Contact Groups</span>
-          <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
-            {groups.length}
-          </span>
-        </button>
-      </div>
-
-      {/* ==================== SUB-TAB 1: CONTACTS DIRECTORY ==================== */}
-      {activeSubTab === 'directory' && (
-        <div className="space-y-4">
-          {/* Action Toolbar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Search */}
-              <div className="relative">
-                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-                <input
-                  type="text"
-                  placeholder="Search contacts, phone, group..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 pr-3 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500 w-56 sm:w-64"
-                />
-              </div>
-
-              {/* Group Filter */}
-              <select
-                value={selectedGroupFilter}
-                onChange={(e) => setSelectedGroupFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="all">All Groups</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.name}>{g.name}</option>
-                ))}
-              </select>
-
-              {/* Stage Filter */}
-              <select
-                value={selectedStage}
-                onChange={(e) => setSelectedStage(e.target.value)}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="all">All Stages</option>
-                <option value="lead">Lead</option>
-                <option value="qualified">Qualified</option>
-                <option value="opportunity">Opportunity</option>
-                <option value="customer">Customer</option>
-              </select>
-
-              {/* Platform Filter */}
-              <select
-                value={selectedPlatformFilter}
-                onChange={(e) => setSelectedPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="all">
-                  {operationalAccess === 'assigned' ? 'All Assigned Platforms' : 'All Platforms'}
-                </option>
-                {allowedPlatforms.map((platId) => (
-                  <option key={platId} value={platId}>
-                    {getPlatformMeta(platId).name}
-                  </option>
-                ))}
-              </select>
-
-              {/* Channel Status Filter */}
-              <select
-                value={selectedChannelStatusFilter}
-                onChange={(e) => setSelectedChannelStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="all">All Status</option>
-                <option value="active">Active (Green)</option>
-                <option value="inactive">Inactive (Red)</option>
-              </select>
-
-              {/* Assigned User Filter */}
-              <select
-                value={selectedAssigneeFilter}
-                onChange={(e) => setSelectedAssigneeFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="all">All Users</option>
-                <option value="unassigned">Unassigned Only</option>
-                {assignableUsers.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.name}
-                  </option>
-                ))}
-              </select>
+            <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 whitespace-nowrap leading-none">
+                Directory &amp; Groups
+              </span>
+              <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded whitespace-nowrap leading-none ${
+                currentUser.role === 'super_admin' || currentUser.role === 'admin'
+                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-400'
+                  : currentUser.role === 'editor'
+                  ? 'bg-cyan-100 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400'
+                  : currentUser.role === 'moderator'
+                  ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
+                  : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+              }`}>
+                {currentUser.role === 'super_admin'
+                  ? 'Super Admin Mode · Full'
+                  : currentUser.role === 'admin'
+                  ? 'Admin Mode · Control'
+                  : currentUser.role === 'editor'
+                  ? 'Editor Mode · Assigned'
+                  : currentUser.role === 'moderator'
+                  ? 'Moderator Mode'
+                  : 'Member Mode'}
+              </span>
             </div>
-
-            {/* Buttons: Add Contact, Import, Export */}
-            <div className="flex items-center gap-2 flex-wrap">
-              {currentUser.role !== 'member' && (
-                <>
-                  <button
-                    onClick={() => setIsAddModalOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-500 shadow-sm whitespace-nowrap shrink-0"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Contact</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      setImportError(null);
-                      setIsImportModalOpen(true);
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-sky-500" />
-                    <span>Import CSV</span>
-                  </button>
-                </>
-              )}
-
-              <button
-                onClick={handleExportCSV}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5 text-sky-500" />
-                <span>Export CSV</span>
-              </button>
-
-              <button
-                onClick={handleExportExcel}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Export Excel</span>
-              </button>
-            </div>
+            <p className="mt-1 text-[11px] leading-tight text-neutral-500 dark:text-neutral-400 sm:whitespace-nowrap">
+              Manage directory, groups, and lead routing.
+            </p>
           </div>
 
           {/* Bulk Contact Assignment & Multi-Role Distribution Bar (Admin & Editor ONLY) */}
-          {canAssignContacts && assignableUsers.length > 0 && onRouteContactsToModerator && (
-            <div className="p-3.5 rounded-xl border border-purple-200 dark:border-purple-900/50 bg-purple-50/40 dark:bg-purple-950/20 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <UserCheck className="w-4 h-4 text-purple-600 dark:text-purple-400 shrink-0" />
-                  <span className="font-semibold text-neutral-800 dark:text-neutral-100">
-                    Assign &amp; Distribute Contacts:
+          {activeSubTab === 'directory' && canAssignContacts && assignableUsers.length > 0 && onRouteContactsToModerator && (
+            <div className="order-3 w-full @[1450px]:order-2 @[1450px]:w-auto @[1450px]:flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-purple-200 dark:border-purple-900/50 bg-purple-50/40 dark:bg-purple-950/20">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs min-w-0 shrink-0">
+                  <UserCheck className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <span className="font-semibold text-neutral-800 dark:text-neutral-100 whitespace-nowrap text-[11px]">
+                    Assign &amp; Distribute:
                   </span>
                   <select
                     value={resolvedBulkTargetId}
                     onChange={(e) => setBulkTargetModId(e.target.value)}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 font-medium"
+                    className="px-2 py-1 text-[11px] rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-neutral-100 font-medium max-w-[160px] sm:max-w-[180px] truncate"
                   >
-                    {assignableUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.name} (@{u.username} · {u.role.toUpperCase()})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {selectedContactIds.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!resolvedBulkTargetId) return;
-                        const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
-                        onRouteContactsToModerator(resolvedBulkTargetId, selectedContactIds);
-                        setAudienceSavedToast(
-                          `Assigned ${selectedContactIds.length} selected contact(s) to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
-                        );
-                        setSelectedContactIds([]);
-                        setTimeout(() => setAudienceSavedToast(null), 4000);
-                      }}
-                      className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-purple-600 hover:bg-purple-500 text-white transition-colors"
-                    >
-                      Assign Selected ({selectedContactIds.length})
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!resolvedBulkTargetId) return;
-                      const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
-                      onRouteContactsToModerator(resolvedBulkTargetId, 'unassigned');
-                      setAudienceSavedToast(
-                        `All unassigned contacts assigned to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
-                      );
-                      setTimeout(() => setAudienceSavedToast(null), 4000);
-                    }}
-                    className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-neutral-900 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition-colors"
-                  >
-                    Assign Unassigned
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={contacts.length === 0}
-                    onClick={() => {
-                      if (!resolvedBulkTargetId) return;
-                      const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
-                      onRouteContactsToModerator(resolvedBulkTargetId, 'all');
-                      setAudienceSavedToast(
-                        `All ${contacts.length} contacts assigned to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
-                      );
-                      setTimeout(() => setAudienceSavedToast(null), 4000);
-                    }}
-                    className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-neutral-900 dark:bg-purple-600 text-white hover:opacity-90 disabled:opacity-40 transition-colors"
-                  >
-                    Assign All ({contacts.length})
-                  </button>
-                </div>
+                  {assignableUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} (@{u.username} · {u.role.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {onDistributeRoundRobin && (
-                <div className="pt-2 border-t border-purple-200/60 dark:border-purple-800/40 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
-                      Distribute Across Roles:
-                    </span>
+                <div className="flex flex-wrap items-center gap-1.5 text-xs min-w-0 @[1450px]:border-l @[1450px]:border-purple-200/70 dark:@[1450px]:border-purple-800/50 @[1450px]:pl-2">
+                  <span
+                    className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 whitespace-nowrap"
+                    title="Distribute Across Roles"
+                  >
+                    Roles:
+                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
                     {(['member', 'moderator', 'editor', 'admin'] as UserRole[]).map((roleKey) => {
                       const activeCount = assignableUsers.filter((u) => u.role === roleKey).length;
                       const checked = distributionRoles.includes(roleKey);
                       return (
                         <label
                           key={roleKey}
-                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] cursor-pointer transition-colors ${
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] cursor-pointer transition-colors whitespace-nowrap ${
                             checked
                               ? 'border-purple-400 dark:border-purple-600 bg-white dark:bg-neutral-900 text-purple-700 dark:text-purple-300 font-semibold'
                               : 'border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400'
@@ -1264,87 +1051,182 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                     })}
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={
-                        contacts.length === 0 ||
-                        distributionRoles.length === 0 ||
-                        assignableUsers.filter((u) => distributionRoles.includes(u.role)).length === 0
-                      }
-                      onClick={() => {
-                        const poolCount = assignableUsers.filter((u) =>
-                          distributionRoles.includes(u.role)
-                        ).length;
-                        onDistributeRoundRobin('unassigned', distributionRoles);
-                        setAudienceSavedToast(
-                          `Distributed unassigned contacts evenly across ${poolCount} user(s) in ${distributionRoles.join(', ')}.`
-                        );
-                        setTimeout(() => setAudienceSavedToast(null), 4000);
-                      }}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors"
-                    >
-                      Distribute Unassigned
-                    </button>
+                  <button
+                    type="button"
+                    disabled={
+                      contacts.length === 0 ||
+                      distributionRoles.length === 0 ||
+                      assignableUsers.filter((u) => distributionRoles.includes(u.role)).length === 0
+                    }
+                    onClick={() => {
+                      const poolCount = assignableUsers.filter((u) =>
+                        distributionRoles.includes(u.role)
+                      ).length;
+                      onDistributeRoundRobin('unassigned', distributionRoles);
+                      setAudienceSavedToast(
+                        `Distributed unassigned contacts evenly across ${poolCount} user(s) in ${distributionRoles.join(', ')}.`
+                      );
+                      setTimeout(() => setAudienceSavedToast(null), 4000);
+                    }}
+                    className="px-2 py-1 text-[11px] font-medium rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    Distribute Unassigned
+                  </button>
 
-                    <button
-                      type="button"
-                      disabled={
-                        contacts.length === 0 ||
-                        distributionRoles.length === 0 ||
-                        assignableUsers.filter((u) => distributionRoles.includes(u.role)).length === 0
-                      }
-                      onClick={() => {
-                        const poolCount = assignableUsers.filter((u) =>
-                          distributionRoles.includes(u.role)
-                        ).length;
-                        onDistributeRoundRobin('all', distributionRoles);
-                        setAudienceSavedToast(
-                          `Distributed all ${contacts.length} contacts evenly across ${poolCount} user(s) in ${distributionRoles.join(', ')}.`
-                        );
-                        setTimeout(() => setAudienceSavedToast(null), 4000);
-                      }}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-40 transition-colors"
-                    >
-                      Distribute All Evenly
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      contacts.length === 0 ||
+                      distributionRoles.length === 0 ||
+                      assignableUsers.filter((u) => distributionRoles.includes(u.role)).length === 0
+                    }
+                    onClick={() => {
+                      const poolCount = assignableUsers.filter((u) =>
+                        distributionRoles.includes(u.role)
+                      ).length;
+                      onDistributeRoundRobin('all', distributionRoles);
+                      setAudienceSavedToast(
+                        `Distributed all ${contacts.length} contacts evenly across ${poolCount} user(s) in ${distributionRoles.join(', ')}.`
+                      );
+                      setTimeout(() => setAudienceSavedToast(null), 4000);
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-40 transition-colors whitespace-nowrap"
+                  >
+                    Distribute All Evenly
+                  </button>
                 </div>
               )}
-            </div>
-          )}
 
-          {/* Opt-In / Opt-Out & Audience Save Strip */}
-          {audienceSavedToast && (
-            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span>{audienceSavedToast}</span>
-            </div>
-          )}
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 @[1450px]:border-l @[1450px]:border-purple-200/70 dark:@[1450px]:border-purple-800/50 @[1450px]:pl-2">
+                {selectedContactIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!resolvedBulkTargetId) return;
+                      const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
+                      onRouteContactsToModerator(resolvedBulkTargetId, selectedContactIds);
+                      setAudienceSavedToast(
+                        `Assigned ${selectedContactIds.length} selected contact(s) to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
+                      );
+                      setSelectedContactIds([]);
+                      setTimeout(() => setAudienceSavedToast(null), 4000);
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-purple-600 hover:bg-purple-500 text-white transition-colors whitespace-nowrap"
+                  >
+                    Assign Selected ({selectedContactIds.length})
+                  </button>
+                )}
 
-          <div className="p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            <div className="flex items-center gap-4 text-xs flex-wrap">
-              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!resolvedBulkTargetId) return;
+                    const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
+                    onRouteContactsToModerator(resolvedBulkTargetId, 'unassigned');
+                    setAudienceSavedToast(
+                      `All unassigned contacts assigned to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
+                    );
+                    setTimeout(() => setAudienceSavedToast(null), 4000);
+                  }}
+                  className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-purple-200 dark:border-purple-800 bg-white dark:bg-neutral-900 text-purple-700 dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/40 transition-colors whitespace-nowrap"
+                >
+                  Assign Unassigned
+                </button>
+
+                <button
+                  type="button"
+                  disabled={contacts.length === 0}
+                  onClick={() => {
+                    if (!resolvedBulkTargetId) return;
+                    const targetUser = assignableUsers.find((u) => u.id === resolvedBulkTargetId);
+                    onRouteContactsToModerator(resolvedBulkTargetId, 'all');
+                    setAudienceSavedToast(
+                      `All ${contacts.length} contacts assigned to ${targetUser?.name || 'User'} (${targetUser?.role || ''}).`
+                    );
+                    setTimeout(() => setAudienceSavedToast(null), 4000);
+                  }}
+                  className="px-2 py-1 text-[11px] font-semibold rounded-lg bg-neutral-900 dark:bg-purple-600 text-white hover:opacity-90 disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  Assign All ({contacts.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Live Chat Direct Navigation Icon Button */}
+        {onNavigateToLiveChat && currentUser.role !== 'member' && (
+          <button
+            type="button"
+            onClick={() => onNavigateToLiveChat()}
+            title="Open Live Chat Menu"
+            aria-label="Open Live Chat Menu"
+            className="order-2 @[1450px]:order-3 flex items-center justify-center p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900 transition-colors shadow-sm shrink-0"
+          >
+            <MessageSquare className="w-4 h-4 text-emerald-500" />
+          </button>
+        )}
+        </div>
+      </div>
+
+      {/* Sub-Tab Navigation Bar + Opt-In / Opt-Out Compliance Strip */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 border-b border-neutral-200 dark:border-neutral-800 pb-2.5">
+        <div className="flex items-center gap-2 shrink-0 overflow-x-auto">
+          <button
+            onClick={() => setActiveSubTab('directory')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+              activeSubTab === 'directory'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>1. Contact List</span>
+            <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-sky-700/50 text-sky-100">
+              {contacts.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveSubTab('groups')}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+              activeSubTab === 'groups'
+                ? 'bg-sky-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>2. Contact Groups</span>
+            <span className="text-[11px] px-1.5 py-0.5 leading-none rounded-full bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+              {groups.length}
+            </span>
+          </button>
+        </div>
+
+        {activeSubTab === 'directory' && (
+          <div className="flex-1 min-w-0 sm:min-w-[320px] px-3 py-1.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] flex-wrap">
+              <span className="font-semibold text-neutral-800 dark:text-neutral-200 whitespace-nowrap">
                 Opt-In / Opt-Out Compliance:
               </span>
-              <span className="tabular-nums text-emerald-600 dark:text-emerald-400 font-medium">
+              <span className="tabular-nums text-emerald-600 dark:text-emerald-400 font-medium whitespace-nowrap">
                 {contacts.filter((c) => c.optInStatus === 'explicit_opt_in' || c.optInStatus === 'implicit_opt_in').length} Opted-In
               </span>
               <span className="text-neutral-300 dark:text-neutral-700">·</span>
-              <span className="tabular-nums text-rose-600 dark:text-rose-400 font-medium">
+              <span className="tabular-nums text-rose-600 dark:text-rose-400 font-medium whitespace-nowrap">
                 {contacts.filter((c) => c.optInStatus === 'opted_out' || c.optInStatus === 'dnc_suppressed').length} Opted-Out (Auto-Suppressed)
               </span>
               {audienceLists.length > 0 && (
                 <>
                   <span className="text-neutral-300 dark:text-neutral-700">·</span>
-                  <span className="tabular-nums text-sky-600 dark:text-sky-400 font-medium">
+                  <span className="tabular-nums text-sky-600 dark:text-sky-400 font-medium whitespace-nowrap">
                     {audienceLists.length} Saved Audiences
                   </span>
                 </>
               )}
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {currentUser.role !== 'member' && onBulkOptContacts && (
                 <>
                   <button
@@ -1360,9 +1242,9 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                       );
                       setTimeout(() => setAudienceSavedToast(null), 4000);
                     }}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
+                    className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <CheckCircle2 className="w-3 h-3" />
                     <span>{selectedContactIds.length > 0 ? `Opt-In Selected (${selectedContactIds.length})` : 'Opt-In All'}</span>
                   </button>
 
@@ -1379,9 +1261,9 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                       );
                       setTimeout(() => setAudienceSavedToast(null), 4000);
                     }}
-                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
+                    className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
                   >
-                    <XCircle className="w-3.5 h-3.5" />
+                    <XCircle className="w-3 h-3" />
                     <span>{selectedContactIds.length > 0 ? `Opt-Out Selected (${selectedContactIds.length})` : 'Opt-Out All'}</span>
                   </button>
                 </>
@@ -1392,13 +1274,13 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   type="button"
                   disabled={contacts.length < 2}
                   onClick={openDuplicatesModal}
-                  className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                  className={`px-2 py-1 text-[11px] font-semibold rounded-lg border whitespace-nowrap flex items-center gap-1 transition-colors disabled:opacity-40 ${
                     totalDuplicateContactCount > 0
                       ? 'border-amber-400 dark:border-amber-700 bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 hover:bg-amber-200/80 dark:hover:bg-amber-900/60'
                       : 'border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
                   }`}
                 >
-                  <Copy className="w-3.5 h-3.5" />
+                  <Copy className="w-3 h-3" />
                   <span>
                     {totalDuplicateContactCount > 0
                       ? `Duplicates (${totalDuplicateContactCount})`
@@ -1412,27 +1294,33 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                   type="button"
                   disabled={contacts.length === 0}
                   onClick={() => setIsDeleteAllModalOpen(true)}
-                  className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
+                  className="px-2 py-1 text-[11px] font-semibold rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-40 whitespace-nowrap flex items-center gap-1"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Trash2 className="w-3 h-3" />
                   <span>Delete All</span>
                 </button>
               )}
 
               {onSaveAudienceList && currentUser.role !== 'member' && (
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     placeholder="Save filtered as Audience..."
                     value={audienceNameInput}
                     onChange={(e) => setAudienceNameInput(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 w-44"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && audienceNameInput.trim()) {
+                        e.preventDefault();
+                        handleSaveCurrentFilterAsAudience();
+                      }
+                    }}
+                    className="h-7 px-2 text-[11px] rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 w-36 sm:w-44 focus:outline-none focus:ring-1 focus:ring-sky-500"
                   />
                   <button
                     type="button"
                     onClick={handleSaveCurrentFilterAsAudience}
                     disabled={!audienceNameInput.trim()}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-neutral-900 dark:bg-sky-600 text-white hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+                    className="h-7 px-2.5 text-[11px] font-semibold rounded-lg bg-neutral-900 dark:bg-sky-600 text-white hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
                   >
                     Save Audience
                   </button>
@@ -1440,6 +1328,145 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
               )}
             </div>
           </div>
+        )}
+      </div>
+
+      {/* ==================== SUB-TAB 1: CONTACTS DIRECTORY ==================== */}
+      {activeSubTab === 'directory' && (
+        <div className="space-y-3">
+          {/* Action Toolbar */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 flex-wrap flex-1 min-w-0">
+              {/* Search */}
+              <div className="relative w-full sm:w-56 md:w-64 shrink-0">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search contacts, phone, group..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="h-8 w-full pl-8 pr-3 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
+                />
+              </div>
+
+              {/* Group Filter */}
+              <select
+                value={selectedGroupFilter}
+                onChange={(e) => setSelectedGroupFilter(e.target.value)}
+                className="h-8 px-2.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="all">All Groups</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.name}>{g.name}</option>
+                ))}
+              </select>
+
+              {/* Stage Filter */}
+              <select
+                value={selectedStage}
+                onChange={(e) => setSelectedStage(e.target.value)}
+                className="h-8 px-2.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="all">All Stages</option>
+                <option value="lead">Lead</option>
+                <option value="qualified">Qualified</option>
+                <option value="opportunity">Opportunity</option>
+                <option value="customer">Customer</option>
+              </select>
+
+              {/* Platform Filter */}
+              <select
+                value={selectedPlatformFilter}
+                onChange={(e) => setSelectedPlatformFilter(e.target.value as 'all' | MessagingPlatform)}
+                className="h-8 px-2.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="all">
+                  {operationalAccess === 'assigned' ? 'All Assigned Platforms' : 'All Platforms'}
+                </option>
+                {allowedPlatforms.map((platId) => (
+                  <option key={platId} value={platId}>
+                    {getPlatformMeta(platId).name}
+                  </option>
+                ))}
+              </select>
+
+              {/* Channel Status Filter */}
+              <select
+                value={selectedChannelStatusFilter}
+                onChange={(e) => setSelectedChannelStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                className="h-8 px-2.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="all">All Status</option>
+                <option value="active">Active (Green)</option>
+                <option value="inactive">Inactive (Red)</option>
+              </select>
+
+              {/* Assigned User Filter */}
+              <select
+                value={selectedAssigneeFilter}
+                onChange={(e) => setSelectedAssigneeFilter(e.target.value)}
+                className="h-8 px-2.5 text-xs rounded-lg border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 focus:outline-none focus:ring-1 focus:ring-sky-500"
+              >
+                <option value="all">All Users</option>
+                <option value="unassigned">Unassigned Only</option>
+                {assignableUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Buttons: Add Contact, Import, Export */}
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              {currentUser.role !== 'member' && (
+                <>
+                  <button
+                    onClick={() => setIsAddModalOpen(true)}
+                    className="h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-500 shadow-sm whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Contact</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setImportError(null);
+                      setIsImportModalOpen(true);
+                    }}
+                    className="h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-sky-500" />
+                    <span>Import CSV</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                onClick={handleExportCSV}
+                className="h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
+              >
+                <FileText className="w-3.5 h-3.5 text-sky-500" />
+                <span>Export CSV</span>
+              </button>
+
+              <button
+                onClick={handleExportExcel}
+                className="h-8 flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Export Excel</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Opt-In / Opt-Out & Audience Save Toast */}
+          {audienceSavedToast && (
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>{audienceSavedToast}</span>
+            </div>
+          )}
 
           {/* Live Duplicate Contacts Banner */}
           {currentUser.role !== 'member' && onDeduplicateContacts && totalDuplicateContactCount > 0 && (
@@ -1759,13 +1786,13 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                         className="rounded border-neutral-300 dark:border-neutral-700"
                       />
                     </th>
-                    <th className="py-3 px-4 font-semibold">Name &amp; Custom Fields</th>
-                    <th className="py-3 px-4 font-semibold">Phone Number</th>
-                    <th className="py-3 px-4 font-semibold">Platform &amp; Live Status</th>
-                    <th className="py-3 px-4 font-semibold">Assigned User</th>
-                    <th className="py-3 px-4 font-semibold">Opt-In / Opt-Out</th>
-                    <th className="py-3 px-4 font-semibold">Stage</th>
-                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Name &amp; Custom Fields</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Phone Number</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Platform &amp; Live Status</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Assigned User</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Opt-In / Opt-Out</th>
+                    <th className="py-2.5 px-4 font-semibold whitespace-nowrap">Stage</th>
+                    <th className="py-2.5 px-4 font-semibold text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800/60">
@@ -1828,7 +1855,9 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
                               checked={isChecked}
                               onChange={(e) => {
                                 if (e.target.checked) {
-                                  setSelectedContactIds((prev) => [...prev, contact.id]);
+                                  setSelectedContactIds((prev) =>
+                                    prev.includes(contact.id) ? prev : [...prev, contact.id]
+                                  );
                                 } else {
                                   setSelectedContactIds((prev) => prev.filter((id) => id !== contact.id));
                                 }
@@ -2043,7 +2072,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
       {/* ==================== SUB-TAB 2: CONTACT GROUPS ==================== */}
       {activeSubTab === 'groups' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-bold text-neutral-900 dark:text-white">
                 Contact Groups Management
@@ -2056,7 +2085,7 @@ export const ContactManager: React.FC<ContactManagerProps> = ({
             {currentUser.role !== 'member' && (
               <button
                 onClick={() => setIsNewGroupModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-500 shadow-sm"
+                className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 text-white hover:bg-sky-500 shadow-sm shrink-0 self-start sm:self-auto whitespace-nowrap"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>Create New Group</span>

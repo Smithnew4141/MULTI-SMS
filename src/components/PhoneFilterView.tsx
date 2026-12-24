@@ -2162,12 +2162,12 @@ export const PhoneFilterView: React.FC<PhoneFilterViewProps> = ({
         </div>
 
         {canUseTelegram && (
-          <div className="flex flex-nowrap items-center gap-2 pl-2 border-l border-neutral-200 dark:border-neutral-800 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full xl:pl-2 xl:border-l xl:border-neutral-200 dark:xl:border-neutral-800">
             <span className="text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-nowrap">MTProto Account:</span>
             <select
               value={selectedSessionId}
               onChange={(e) => setSelectedSessionId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-white whitespace-nowrap shrink-0"
+              className="px-2.5 py-1.5 text-xs rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-white max-w-full sm:max-w-[260px] truncate"
             >
               <option value="">
                 Auto ({activeUserbotSessions.length > 0 ? `${activeUserbotSessions.length} active` : 'First Connected'})

@@ -283,10 +283,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
         {/* Userbot Account Health Board */}
         <div className="lg:col-span-7 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                <Server className="w-4 h-4 text-sky-500" />
+                <Server className="w-4 h-4 text-sky-500 shrink-0" />
                 <span>Userbot Account Health Board</span>
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
@@ -381,10 +381,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Campaigns & Engagement Insights */}
         <div className="lg:col-span-7 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-neutral-900 dark:text-white flex items-center gap-2">
-                <MessageSquare className="w-4 h-4 text-sky-500" />
+                <MessageSquare className="w-4 h-4 text-sky-500 shrink-0" />
                 <span>Engagement Insights &amp; Active Campaigns</span>
               </h2>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
@@ -411,16 +411,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   key={campaign.id}
                   className="p-3.5 rounded-lg border border-neutral-100 dark:border-neutral-800/80 bg-neutral-50/50 dark:bg-neutral-950/40"
                 >
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-semibold text-neutral-900 dark:text-white">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-[13px] font-semibold text-neutral-900 dark:text-white truncate">
                         {campaign.name}
                       </span>
-                      <span className="text-[11px] uppercase font-bold px-2 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+                      <span className="text-[11px] uppercase font-bold px-2 py-0.5 rounded bg-neutral-200/70 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 shrink-0">
                         {campaign.status}
                       </span>
                     </div>
-                    <span className="text-xs font-semibold text-neutral-900 dark:text-white tabular-nums">
+                    <span className="text-xs font-semibold text-neutral-900 dark:text-white tabular-nums whitespace-nowrap">
                       {campaign.sentCount.toLocaleString()} / {campaign.recipientCount.toLocaleString()} ({percentSent}%)
                     </span>
                   </div>
@@ -493,16 +493,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 Configure
               </button>
             </div>
-            <div className="flex justify-between text-neutral-500">
-              <span>WordPress Site:</span>
-              <span className="font-mono text-neutral-800 dark:text-neutral-200 truncate max-w-[180px]">{wpConfig.siteUrl}</span>
+            <div className="flex items-center justify-between gap-3 text-neutral-500">
+              <span className="shrink-0">WordPress Site:</span>
+              <span className="font-mono text-neutral-800 dark:text-neutral-200 truncate">{wpConfig.siteUrl || 'Not configured'}</span>
             </div>
-            <div className="flex justify-between text-neutral-500">
-              <span>Telegram Bot:</span>
-              <span className="font-mono text-neutral-800 dark:text-neutral-200">{botConfig.botUsername}</span>
+            <div className="flex items-center justify-between gap-3 text-neutral-500">
+              <span className="shrink-0">Telegram Bot:</span>
+              <span className="font-mono text-neutral-800 dark:text-neutral-200 truncate">{botConfig.botUsername || 'Not configured'}</span>
             </div>
-            <div className="flex justify-between text-neutral-500">
-              <span>Google Sync:</span>
+            <div className="flex items-center justify-between gap-3 text-neutral-500">
+              <span className="shrink-0">Google Sync:</span>
               <span className="text-emerald-500 font-medium tabular-nums">{googleSync.syncedContactsCount} synced</span>
             </div>
           </div>
