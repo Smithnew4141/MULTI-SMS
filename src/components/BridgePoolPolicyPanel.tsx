@@ -37,6 +37,8 @@ interface BridgePoolPolicy {
 interface BridgePoolPolicyPanelProps {
   isAdmin: boolean;
   authToken?: string | null;
+  activeChannel?: string;
+  compact?: boolean;
 }
 
 const CHANNEL_LABELS: Record<string, string> = {
@@ -91,14 +93,43 @@ function formatTime(iso?: string | null): string {
   return d.toLocaleString();
 }
 
-export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ isAdmin, authToken }) => {
+export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({
+  isAdmin,
+  authToken,
+  activeChannel,
+  compact = false,
+}) => {
+  const initialChannel =
+    activeChannel && CHANNEL_ORDER.includes(activeChannel) ? activeChannel : 'whatsapp';
   const [policies, setPolicies] = useState<BridgePoolPolicy[]>([]);
-  const [selectedChannel, setSelectedChannel] = useState<string>('whatsapp');
+  const [selectedChannel, setSelectedChannel] = useState<string>(initialChannel);
+  const selectedChannelRef = React.useRef<string>(initialChannel);
   const [draft, setDraft] = useState<BridgePoolPolicy | null>(null);
   const [pauseReason, setPauseReason] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    selectedChannelRef.current = selectedChannel;
+  }, [selectedChannel]);
+
+  // Follow Bulk Message Dispatch platform selection when embedded under Bulk Message Broadcast
+  useEffect(() => {
+    if (activeChannel && CHANNEL_ORDER.includes(activeChannel) && activeChannel !== selectedChannelRef.current) {
+      setSelectedChannel(activeChannel);
+      const found = policies.find((p) => p.channel === activeChannel);
+      if (found) setDraft({ ...found });
+    }
+  }, [activeChannel, policies]);
+
+  // Always guarantee draft matches selectedChannel once policies are loaded
+  useEffect(() => {
+    const found = policies.find((p) => p.channel === selectedChannel);
+    if (found && (!draft || draft.channel !== selectedChannel)) {
+      setDraft({ ...found });
+    }
+  }, [policies, selectedChannel, draft]);
 
   const headers = useMemo(() => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -111,7 +142,7 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
     window.setTimeout(() => setFeedback((cur) => (cur?.text === text ? null : cur)), 5000);
   };
 
-  const fetchPolicies = useCallback(async (syncDraftChannel?: string) => {
+  const fetchPolicies = useCallback(async (forceSyncDraft = false) => {
     try {
       const res = await fetch('/api/v1/bridge-pool', {
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
@@ -122,11 +153,9 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
       }
       const list: BridgePoolPolicy[] = Array.isArray(data.policies) ? data.policies : [];
       setPolicies(list);
-      const targetCh = syncDraftChannel || selectedChannel;
+      const targetCh = selectedChannelRef.current;
       const found = list.find((p) => p.channel === targetCh);
-      if (found && syncDraftChannel) {
-        setDraft({ ...found });
-      } else if (found && !draft) {
+      if (found && forceSyncDraft) {
         setDraft({ ...found });
       }
     } catch (err: any) {
@@ -134,14 +163,13 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
     } finally {
       setLoading(false);
     }
-  }, [authToken, selectedChannel, draft]);
+  }, [authToken]);
 
   useEffect(() => {
-    void fetchPolicies('whatsapp');
-    const id = window.setInterval(() => void fetchPolicies(), 15000);
+    void fetchPolicies(true);
+    const id = window.setInterval(() => void fetchPolicies(false), 15000);
     return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authToken]);
+  }, [fetchPolicies]);
 
   const activePolicy = useMemo(
     () => policies.find((p) => p.channel === selectedChannel) || null,
@@ -243,7 +271,7 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4">
+      <div className={compact ? 'rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4' : 'rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4'}>
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div>
             <div className="flex items-center gap-2">
@@ -258,7 +286,7 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
           </div>
           <button
             type="button"
-            onClick={() => void fetchPolicies(selectedChannel)}
+            onClick={() => void fetchPolicies(true)}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
           >
@@ -311,7 +339,7 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
 
         {/* Runtime Status & Pause/Resume Controls */}
         {activePolicy && (
-          <div className="mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className={compact ? 'mt-4 grid grid-cols-1 2xl:grid-cols-3 gap-3.5' : 'mt-4 grid grid-cols-1 lg:grid-cols-3 gap-4'}>
             <div className="rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950/60 p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-neutral-900 dark:text-white">
@@ -393,7 +421,7 @@ export const BridgePoolPolicyPanel: React.FC<BridgePoolPolicyPanelProps> = ({ is
             {draft && (
               <form
                 onSubmit={handleSave}
-                className="lg:col-span-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4 space-y-4"
+                className={compact ? '2xl:col-span-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-3.5 space-y-3.5' : 'lg:col-span-2 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 p-4 space-y-4'}
               >
                 <div className="flex items-center justify-between gap-2">
                   <h4 className="text-xs font-bold text-neutral-900 dark:text-white">

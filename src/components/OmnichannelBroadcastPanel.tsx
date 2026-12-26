@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { BroadcastMessageComposer } from './BroadcastMessageComposer';
 import { BroadcastPreflightModal } from './BroadcastPreflightModal';
+import { BridgePoolPolicyPanel } from './BridgePoolPolicyPanel';
 import { ResizableSection } from './ResizableSection';
 import { getSplitRatio, saveSplitRatio } from '../services/layoutService';
 import {
@@ -1051,13 +1052,13 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
         style={{ ['--bc-left' as string]: `${leftSplitPct}%` }}
         className="flex flex-col xl:flex-row items-stretch gap-3 xl:gap-0 relative"
       >
-        {/* LEFT COLUMN: Contact List (draggable width + 4-edge margins/height) */}
+        {/* LEFT COLUMN: Contact List + Bridge & Pool Policy (draggable width + 4-edge margins/height) */}
+        <div className="w-full xl:w-[var(--bc-left)] shrink-0 min-w-0 space-y-4">
         <ResizableSection
           layoutId="broadcast_contact_list"
           label="Contact List"
-          className="w-full xl:w-[var(--bc-left)] shrink-0 min-w-0"
         >
-        <div className="h-full rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
+        <div className="rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900/70 p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -1454,6 +1455,19 @@ export const OmnichannelBroadcastPanel: React.FC<OmnichannelBroadcastPanelProps>
           )}
         </div>
         </ResizableSection>
+
+        <ResizableSection
+          layoutId="broadcast_bridge_pool"
+          label="Bridge & Pool Policy"
+        >
+          <BridgePoolPolicyPanel
+            isAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
+            authToken={authToken}
+            activeChannel={sendPlatform}
+            compact
+          />
+        </ResizableSection>
+        </div>
 
         {/* Center Draggable Vertical Split Divider (horizontal arrow ←→) */}
         <div
