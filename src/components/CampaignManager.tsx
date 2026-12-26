@@ -23,6 +23,7 @@ import {
   Bot,
   Sparkles,
   RefreshCw,
+  Square,
 } from 'lucide-react';
 import {
   Campaign,
@@ -39,6 +40,7 @@ import {
 import { translations, SupportedLanguage } from '../translations';
 import { exportToExcel, exportToCSV } from '../services/telegramService';
 import { OmnichannelBroadcastPanel } from './OmnichannelBroadcastPanel';
+import { DeliveryControlsPanel } from './DeliveryControlsPanel';
 import { canDeleteCampaignBackups, canUseIntegrationPlatform } from '../utils/rbac';
 
 interface CampaignManagerProps {
@@ -131,8 +133,8 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
   const canUseTelegramCampaigns =
     currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram');
 
-  const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns'>('omnichannel');
-  const [activeTab, setActiveTab] = useState<'all' | 'running' | 'paused' | 'scheduled' | 'completed' | 'draft'>('all');
+  const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns' | 'safeguards'>('omnichannel');
+  const [activeTab, setActiveTab] = useState<'all' | 'queued' | 'running' | 'paused' | 'stopped' | 'scheduled' | 'completed' | 'draft'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCampaignForDetails, setSelectedCampaignForDetails] = useState<Campaign | null>(null);
   const [backupTargetSession, setBackupTargetSession] = useState<Record<string, string>>({});
@@ -745,7 +747,26 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
             <span>2. Telegram Campaigns &amp; Recovery ({campaigns.length})</span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => setBroadcastSubTab('safeguards')}
+          className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            broadcastSubTab === 'safeguards'
+              ? 'bg-sky-600 text-white shadow-sm'
+              : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>3. Safeguards &amp; Controls</span>
+        </button>
       </div>
+
+      {broadcastSubTab === 'safeguards' && (
+        <DeliveryControlsPanel
+          isAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
+        />
+      )}
 
       {broadcastSubTab === 'omnichannel' && (
         <OmnichannelBroadcastPanel
@@ -1150,8 +1171,8 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
       )}
 
       {/* Status Filter Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-neutral-100 dark:bg-neutral-900 rounded-lg max-w-xl overflow-x-auto">
-        {(['all', 'running', 'paused', 'scheduled', 'completed', 'draft'] as const).map((tab) => (
+      <div className="flex items-center gap-1 p-1 bg-neutral-100 dark:bg-neutral-900 rounded-lg max-w-2xl overflow-x-auto">
+        {(['all', 'queued', 'running', 'paused', 'stopped', 'scheduled', 'completed', 'draft'] as const).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -1266,19 +1287,38 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
                       >
                         <Pause className="w-4 h-4 text-amber-500" />
                       </button>
+
+                      <button
+                        onClick={() => onUpdateCampaignStatus(camp.id, 'stopped')}
+                        disabled={currentUser.role === 'member'}
+                        className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-neutral-700 dark:text-neutral-300"
+                        title="Stop Campaign"
+                      >
+                        <Square className="w-4 h-4 text-rose-500" />
+                      </button>
                     </>
                   )}
 
                   {camp.status === 'paused' && (
-                    <button
-                      onClick={() => onUpdateCampaignStatus(camp.id, 'running')}
-                      disabled={currentUser.role === 'member'}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-                      title="Resume Campaign"
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      <span>Resume</span>
-                    </button>
+                    <>
+                      <button
+                        onClick={() => onUpdateCampaignStatus(camp.id, 'running')}
+                        disabled={currentUser.role === 'member'}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+                        title="Resume Campaign"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Resume</span>
+                      </button>
+                      <button
+                        onClick={() => onUpdateCampaignStatus(camp.id, 'stopped')}
+                        disabled={currentUser.role === 'member'}
+                        className="p-2 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-neutral-700 dark:text-neutral-300"
+                        title="Stop Campaign"
+                      >
+                        <Square className="w-4 h-4 text-rose-500" />
+                      </button>
+                    </>
                   )}
 
                   <button

@@ -4530,7 +4530,7 @@ export default function App() {
     const targetCamp = campaigns.find((c) => c.id === id);
     if (!targetCamp) return;
 
-    if (status === 'paused' || status === 'running') {
+    if (status === 'paused' || status === 'running' || status === 'stopped') {
       const healthyIds = userbotSessions
         .filter(
           (s) =>
@@ -4550,7 +4550,7 @@ export default function App() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: status === 'paused' ? 'pause' : 'resume',
+            action: status === 'paused' ? 'pause' : status === 'stopped' ? 'stop' : 'resume',
             sessionIds: status === 'running' && effectiveSessionIds.length > 0 ? effectiveSessionIds : undefined,
           }),
         });

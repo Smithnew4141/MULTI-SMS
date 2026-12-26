@@ -63,6 +63,25 @@ import {
   iso2ToFlag,
   lookupPublicIpGeo,
 } from './server/geoip';
+import {
+  appendJobLog,
+  canChannelSend,
+  evaluateQuietHours,
+  getKillSwitchState,
+  getPersistentJob,
+  hasDeliveryRecord,
+  isRecipientSuppressed,
+  listPersistentJobs,
+  normalizeChannel,
+  patchPersistentJob,
+  recordChannelFailure,
+  recordChannelSuccess,
+  recordDelivery,
+  upsertPersistentJob,
+  type DeliveryChannel,
+  type PersistentQueueJob,
+} from './server/deliveryControlService';
+import { createApiV1Router } from './server/apiV1Router';
 
 // Guard against GramJS background ping/socket timeout rejections crashing or flooding the server
 process.on('unhandledRejection', (reason: any) => {
@@ -1021,8 +1040,12 @@ interface ActiveDispatchJob {
   maxDelaySec: number;
   sessionIds: string[];
   checkpoints: StoredCheckpoint[];
-  status: 'running' | 'paused' | 'completed';
+  status: 'queued' | 'scheduled' | 'running' | 'paused' | 'stopped' | 'completed' | 'failed';
   pausedReason?: string;
+  resumeAt?: string | null;
+  scheduledStartAt?: string | null;
+  lastProcessedJobId?: string | null;
+  consecutiveErrors?: number;
   flaggedSessionId?: string;
   abortFlag: boolean;
 }
@@ -6894,6 +6917,112 @@ async function runDispatchJob(job: ActiveDispatchJob) {
     const cp = job.checkpoints[i];
     if (cp.status !== 'pending') continue;
 
+    // Global Kill Switch Gate
+    const ks = getKillSwitchState();
+    if (ks.enabled) {
+      job.abortFlag = true;
+      job.status = 'paused';
+      job.pausedReason = `Global Kill Switch active: ${ks.reason || 'Emergency halt'}`;
+      patchPersistentJob(job.campaignId, {
+        status: 'paused',
+        pausedReason: job.pausedReason,
+        lastProcessedJobId: job.lastProcessedJobId || null,
+        checkpoints: job.checkpoints as any,
+      }, true);
+      broadcastEvent('campaign:paused_safeguard', { campaignId: job.campaignId, reason: job.pausedReason, kind: 'kill_switch' });
+      break;
+    }
+
+    // Quiet Hours & Time Zone Gate (auto-pauses with resumeAt)
+    const qh = evaluateQuietHours();
+    if (qh.isQuiet) {
+      job.abortFlag = true;
+      job.status = 'paused';
+      job.resumeAt = qh.resumeAt;
+      job.pausedReason = `Quiet Hours active (${qh.timeZone}, local ${qh.localTimeFormatted}) — auto-resuming at ${qh.resumeAt}.`;
+      patchPersistentJob(job.campaignId, {
+        status: 'paused',
+        pausedReason: job.pausedReason,
+        resumeAt: qh.resumeAt,
+        lastProcessedJobId: job.lastProcessedJobId || null,
+        checkpoints: job.checkpoints as any,
+      }, true);
+      appendJobLog(job.campaignId, {
+        recipient: cp.phoneNumber || cp.contactId,
+        channel: 'telegram',
+        status: 'paused',
+        detail: job.pausedReason,
+      });
+      broadcastEvent('campaign:paused_safeguard', {
+        campaignId: job.campaignId,
+        reason: job.pausedReason,
+        resumeAt: qh.resumeAt,
+        kind: 'quiet_hours',
+      });
+      break;
+    }
+
+    // Unified Channel Circuit Breaker Gate
+    const cbCheck = canChannelSend('telegram');
+    if (!cbCheck.allowed) {
+      job.abortFlag = true;
+      job.status = 'paused';
+      job.resumeAt = cbCheck.cooldownUntil || null;
+      job.pausedReason = cbCheck.reason || 'Telegram circuit breaker is open.';
+      patchPersistentJob(job.campaignId, {
+        status: 'paused',
+        pausedReason: job.pausedReason,
+        resumeAt: job.resumeAt,
+        cooldownUntil: cbCheck.cooldownUntil || null,
+        checkpoints: job.checkpoints as any,
+      }, true);
+      broadcastEvent('campaign:paused_safeguard', {
+        campaignId: job.campaignId,
+        reason: job.pausedReason,
+        resumeAt: job.resumeAt,
+        kind: 'circuit_breaker',
+      });
+      break;
+    }
+
+    // Dedicated Suppression / Blocklist Gate
+    const suppressed = isRecipientSuppressed(
+      {
+        contactId: cp.contactId,
+        phoneNumber: cp.phoneNumber,
+        telegramUsername: cp.telegramUsername,
+        telegramUid: cp.telegramUid,
+      },
+      'telegram'
+    );
+    if (suppressed) {
+      cp.status = 'opted_out';
+      cp.failureReason = 'OptedOut';
+      cp.failureDetail = `Blocked by Suppression List (${suppressed.reason}).`;
+      appendJobLog(job.campaignId, {
+        recipient: cp.phoneNumber || cp.telegramUsername || cp.contactId,
+        channel: 'telegram',
+        status: 'skipped_suppressed',
+        detail: cp.failureDetail,
+      });
+      broadcastEvent('campaign:progress', { campaignId: job.campaignId, checkpoint: cp, status: job.status });
+      continue;
+    }
+
+    // Duplicate Protection Ledger Gate
+    const dedupKey = cp.telegramUid || cp.phoneNumber || cp.telegramUsername || cp.contactId;
+    if (hasDeliveryRecord(job.campaignId, dedupKey, 'telegram')) {
+      cp.status = 'sent';
+      cp.sentAt = cp.sentAt || new Date().toISOString();
+      appendJobLog(job.campaignId, {
+        recipient: dedupKey,
+        channel: 'telegram',
+        status: 'skipped_duplicate',
+        detail: 'Skipped by persistent duplicate delivery ledger.',
+      });
+      continue;
+    }
+
     // Auto Opt-Out Compliance Gate
     if (cp.optInStatus === 'opted_out' || cp.optInStatus === 'dnc_suppressed') {
       cp.status = 'opted_out';
@@ -7100,6 +7229,23 @@ async function runDispatchJob(job: ActiveDispatchJob) {
         cp.assignedSessionLabel = chosenSession.label;
         cp.failureReason = sendOutcome.noAccount ? 'NoTelegramAccount' : 'NetworkError';
         cp.failureDetail = sendOutcome.error;
+        job.consecutiveErrors = (job.consecutiveErrors || 0) + 1;
+        job.lastProcessedJobId = cp.contactId;
+        if (!sendOutcome.noAccount) {
+          recordChannelFailure('telegram', sendOutcome.error || 'Telegram send failed');
+        }
+        appendJobLog(job.campaignId, {
+          recipient: cp.phoneNumber || cp.telegramUsername || cp.contactId,
+          channel: 'telegram',
+          status: 'failed',
+          detail: sendOutcome.error,
+        });
+        patchPersistentJob(job.campaignId, {
+          failedCount: job.checkpoints.filter((c) => c.status === 'failed').length,
+          consecutiveErrors: job.consecutiveErrors,
+          lastProcessedJobId: job.lastProcessedJobId,
+          checkpoints: job.checkpoints as any,
+        }, false);
         broadcastEvent('campaign:progress', {
           campaignId: job.campaignId,
           checkpoint: cp,
@@ -7118,6 +7264,22 @@ async function runDispatchJob(job: ActiveDispatchJob) {
       chosenSession.messagesSentTotal += 1;
       sentInBurst += 1;
       job.pausedReason = undefined;
+      job.consecutiveErrors = 0;
+      job.lastProcessedJobId = cp.contactId;
+      recordDelivery(job.campaignId, cp.telegramUid || cp.phoneNumber || cp.telegramUsername || cp.contactId, 'telegram');
+      recordChannelSuccess('telegram');
+      appendJobLog(job.campaignId, {
+        recipient: cp.phoneNumber || cp.telegramUsername || cp.contactId,
+        channel: 'telegram',
+        status: 'sent',
+        detail: `Delivered via ${chosenSession.label}`,
+      });
+      patchPersistentJob(job.campaignId, {
+        sentCount: job.checkpoints.filter((c) => c.status === 'sent' || c.status === 'replied').length,
+        consecutiveErrors: 0,
+        lastProcessedJobId: job.lastProcessedJobId,
+        checkpoints: job.checkpoints as any,
+      }, false);
       saveMultiStore();
     } catch (err: any) {
       const msg = err?.errorMessage || err?.message || String(err);
@@ -7331,6 +7493,15 @@ async function runDispatchJob(job: ActiveDispatchJob) {
 
   if (!job.abortFlag && job.status === 'running') {
     job.status = 'completed';
+    patchPersistentJob(job.campaignId, {
+      status: 'completed',
+      resumeAt: null,
+      sentCount: job.checkpoints.filter((c) => c.status === 'sent' || c.status === 'replied').length,
+      failedCount: job.checkpoints.filter((c) => c.status === 'failed').length,
+      skippedCount: job.checkpoints.filter((c) => c.status === 'opted_out').length,
+      lastProcessedJobId: job.lastProcessedJobId || null,
+      checkpoints: job.checkpoints as any,
+    }, true);
     broadcastEvent('campaign:completed', { campaignId: job.campaignId });
   }
 }
@@ -7765,6 +7936,34 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
   }
 
   activeJobs.set(campaignId, job);
+  const nowIso = new Date().toISOString();
+  upsertPersistentJob({
+    campaignId: job.campaignId,
+    campaignName: job.campaignName,
+    channel: 'telegram',
+    status: 'running',
+    messageText: job.messageText,
+    messageVariants: job.messageVariants,
+    sessionIds: job.sessionIds,
+    autoAppendOptOutFooter: job.autoAppendOptOutFooter,
+    minDelaySec: job.minDelaySec,
+    maxDelaySec: job.maxDelaySec,
+    totalTargets: job.checkpoints.length,
+    sentCount: 0,
+    failedCount: 0,
+    skippedCount: 0,
+    pausedReason: null,
+    resumeAt: null,
+    cooldownUntil: null,
+    scheduledStartAt: null,
+    lastProcessedJobId: null,
+    consecutiveErrors: 0,
+    flaggedSessionId: null,
+    checkpoints: job.checkpoints as any,
+    logs: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }, true);
   runDispatchJob(job).catch((err) => console.error('[Dispatch Job Error]', err));
 
   res.json({ success: true, status: 'running', campaignId, totalQueued: checkpoints.length, poolSize: healthySelected.length });
@@ -7772,9 +7971,11 @@ app.post('/api/campaigns/dispatch', requireOperationsToken, (req: Request, res: 
 
 app.post('/api/campaigns/:id/control', requireOperationsToken, (req: Request, res: Response) => {
   const { id } = req.params;
-  const { action, sessionIds: overrideSessionIds } = req.body as {
-    action: 'pause' | 'resume';
+  const { action, sessionIds: overrideSessionIds, resumeAt, reason } = req.body as {
+    action: 'pause' | 'resume' | 'stop';
     sessionIds?: string[];
+    resumeAt?: string | null;
+    reason?: string;
   };
   const job = activeJobs.get(id);
   if (!job) {
@@ -7782,9 +7983,34 @@ app.post('/api/campaigns/:id/control', requireOperationsToken, (req: Request, re
   }
 
   if (action === 'pause') {
+    const cleanResumeAt = resumeAt && Number.isFinite(new Date(resumeAt).getTime()) ? new Date(resumeAt).toISOString() : null;
     job.abortFlag = true;
     job.status = 'paused';
-    return res.json({ success: true, status: 'paused', campaignId: id });
+    job.resumeAt = cleanResumeAt;
+    job.pausedReason = reason ? String(reason).slice(0, 240) : (cleanResumeAt ? `Paused until ${cleanResumeAt}` : 'Paused by administrator');
+    patchPersistentJob(id, {
+      status: 'paused',
+      pausedReason: job.pausedReason,
+      resumeAt: cleanResumeAt,
+      checkpoints: job.checkpoints as any,
+    }, true);
+    return res.json({ success: true, status: 'paused', resumeAt: cleanResumeAt, campaignId: id });
+  }
+
+  if (action === 'stop') {
+    job.abortFlag = true;
+    job.status = 'stopped';
+    job.resumeAt = null;
+    job.pausedReason = reason ? String(reason).slice(0, 240) : 'Stopped by administrator';
+    patchPersistentJob(id, {
+      status: 'stopped',
+      pausedReason: job.pausedReason,
+      resumeAt: null,
+      scheduledStartAt: null,
+      checkpoints: job.checkpoints as any,
+    }, true);
+    broadcastEvent('campaign:stopped', { campaignId: id, reason: job.pausedReason });
+    return res.json({ success: true, status: 'stopped', campaignId: id });
   }
 
   if (action === 'resume') {
@@ -23535,6 +23761,31 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
     return res.status(400).json({ success: false, error: 'Select at least one contact to send messages.' });
   }
 
+  // Global Kill Switch, Quiet Hours & Unified Circuit Breaker gates
+  const ksCheck = getKillSwitchState();
+  if (ksCheck.enabled) {
+    return res.status(423).json({
+      success: false,
+      error: `Global Kill Switch is active: ${ksCheck.reason || 'All outbound sending is halted.'}`,
+    });
+  }
+  const qhCheck = evaluateQuietHours();
+  if (qhCheck.isQuiet) {
+    return res.status(423).json({
+      success: false,
+      resumeAt: qhCheck.resumeAt,
+      error: `Quiet Hours active (${qhCheck.timeZone}, local ${qhCheck.localTimeFormatted}). Sending allowed again at ${qhCheck.resumeAt}.`,
+    });
+  }
+  const cbCheck = canChannelSend(normalizeChannel(cleanPlatform));
+  if (!cbCheck.allowed) {
+    return res.status(503).json({
+      success: false,
+      cooldownUntil: cbCheck.cooldownUntil || null,
+      error: cbCheck.reason || `${cleanPlatform.toUpperCase()} circuit breaker is open.`,
+    });
+  }
+
   const requestedConnIds = Array.isArray(connectionIds) ? new Set<string>(connectionIds.map(String)) : null;
   const activeConns = omnichannelStore.connections.filter(
     (c) =>
@@ -23591,7 +23842,18 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
     const settled = await Promise.all(
       slice.map(async (contact, offset) => {
         const i = start + offset;
-        if (contact.optInStatus === 'opted_out' || contact.optInStatus === 'dnc_suppressed') {
+        const ch = normalizeChannel(cleanPlatform);
+        const suppressedMatch = isRecipientSuppressed(
+          {
+            contactId: contact.id,
+            phoneNumber: contact.phoneNumber,
+            email: contact.email,
+            telegramUsername: contact.telegramUsername,
+            telegramUid: contact.telegramUid,
+          },
+          ch
+        );
+        if (contact.optInStatus === 'opted_out' || contact.optInStatus === 'dnc_suppressed' || suppressedMatch) {
           return { i, contact, blocked: true };
         }
         const conn = activeConns[i % activeConns.length];
@@ -23684,6 +23946,7 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
       conn.sentTotal += 1;
       conn.lastError = undefined;
       conn.updatedAt = new Date().toISOString();
+      recordChannelSuccess(normalizeChannel(cleanPlatform));
 
       contact.platform = cleanPlatform;
       if (markActiveOnSuccess !== false) {
@@ -23744,6 +24007,7 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
       failedCount += 1;
       conn.failedTotal += 1;
       conn.lastError = outcome.error;
+      recordChannelFailure(normalizeChannel(cleanPlatform), outcome.error || `${cleanPlatform.toUpperCase()} dispatch error`);
       contact.platform = cleanPlatform;
       contact.channelStatus = 'inactive';
       results.push({
@@ -28441,6 +28705,213 @@ app.use(
 );
 
 // ==========================================
+// Clean REST /api/v1/* Delivery Controls & Safeguards API
+// ==========================================
+function hydratePersistentJobsIntoMemory(): void {
+  const persisted = listPersistentJobs();
+  for (const pj of persisted) {
+    if (pj.channel !== 'telegram') continue;
+    if (pj.status === 'running') {
+      // Mark interrupted jobs as paused so the scheduler / operator resumes safely without duplicate sends
+      pj.status = 'paused';
+      pj.pausedReason = 'Server restarted while running; ready to resume from last checkpoint.';
+      patchPersistentJob(pj.campaignId, { status: 'paused', pausedReason: pj.pausedReason }, false);
+    }
+    if (!activeJobs.has(pj.campaignId) && (pj.status === 'queued' || pj.status === 'scheduled' || pj.status === 'paused')) {
+      activeJobs.set(pj.campaignId, {
+        campaignId: pj.campaignId,
+        campaignName: pj.campaignName,
+        messageText: pj.messageText,
+        messageVariants: pj.messageVariants,
+        autoAppendOptOutFooter: pj.autoAppendOptOutFooter,
+        minDelaySec: pj.minDelaySec,
+        maxDelaySec: pj.maxDelaySec,
+        sessionIds: pj.sessionIds,
+        checkpoints: pj.checkpoints as any,
+        status: pj.status,
+        pausedReason: pj.pausedReason || undefined,
+        resumeAt: pj.resumeAt || null,
+        scheduledStartAt: pj.scheduledStartAt || null,
+        lastProcessedJobId: pj.lastProcessedJobId || null,
+        consecutiveErrors: pj.consecutiveErrors || 0,
+        flaggedSessionId: pj.flaggedSessionId || undefined,
+        abortFlag: true,
+      });
+    }
+  }
+}
+
+function haltAllActiveJobs(reason: string): number {
+  let halted = 0;
+  for (const job of activeJobs.values()) {
+    if (job.status === 'running' || job.status === 'queued' || job.status === 'scheduled') {
+      job.abortFlag = true;
+      job.status = 'paused';
+      job.pausedReason = reason;
+      patchPersistentJob(job.campaignId, {
+        status: 'paused',
+        pausedReason: reason,
+        checkpoints: job.checkpoints as any,
+      }, false);
+      halted += 1;
+    }
+  }
+  return halted;
+}
+
+function startOrResumeManagedJob(campaignId: string): { ok: boolean; status?: string; error?: string } {
+  const ks = getKillSwitchState();
+  if (ks.enabled) {
+    return { ok: false, error: `Global Kill Switch is active: ${ks.reason || 'Emergency halt'}` };
+  }
+  const qh = evaluateQuietHours();
+  if (qh.isQuiet) {
+    return { ok: false, error: `Quiet Hours active (${qh.timeZone}). Resume allowed at ${qh.resumeAt}.` };
+  }
+  const job = activeJobs.get(campaignId);
+  if (!job) {
+    const pj = getPersistentJob(campaignId);
+    if (!pj) return { ok: false, error: 'Campaign not found in persistent queue.' };
+    if (pj.channel !== 'telegram') {
+      patchPersistentJob(campaignId, { status: 'queued', resumeAt: null, pausedReason: null }, true);
+      return { ok: true, status: 'queued' };
+    }
+    activeJobs.set(campaignId, {
+      campaignId: pj.campaignId,
+      campaignName: pj.campaignName,
+      messageText: pj.messageText,
+      messageVariants: pj.messageVariants,
+      autoAppendOptOutFooter: pj.autoAppendOptOutFooter,
+      minDelaySec: pj.minDelaySec,
+      maxDelaySec: pj.maxDelaySec,
+      sessionIds: pj.sessionIds,
+      checkpoints: pj.checkpoints as any,
+      status: 'running',
+      abortFlag: false,
+      lastProcessedJobId: pj.lastProcessedJobId || null,
+      consecutiveErrors: pj.consecutiveErrors || 0,
+    });
+    const hydrated = activeJobs.get(campaignId)!;
+    patchPersistentJob(campaignId, { status: 'running', resumeAt: null, pausedReason: null }, true);
+    runDispatchJob(hydrated).catch((err) => console.error('[Scheduled Dispatch Error]', err));
+    return { ok: true, status: 'running' };
+  }
+  const cb = canChannelSend('telegram');
+  if (!cb.allowed) return { ok: false, error: cb.reason || 'Telegram circuit breaker is open.' };
+  job.abortFlag = false;
+  job.status = 'running';
+  job.resumeAt = null;
+  job.pausedReason = undefined;
+  patchPersistentJob(campaignId, { status: 'running', resumeAt: null, pausedReason: null }, true);
+  runDispatchJob(job).catch((err) => console.error('[Managed Dispatch Error]', err));
+  return { ok: true, status: 'running' };
+}
+
+let deliverySchedulerTimer: ReturnType<typeof setInterval> | null = null;
+function startDeliveryScheduler(): void {
+  if (deliverySchedulerTimer) return;
+  deliverySchedulerTimer = setInterval(() => {
+    if (getKillSwitchState().enabled) return;
+    if (evaluateQuietHours().isQuiet) return;
+    const nowMs = Date.now();
+    for (const pj of listPersistentJobs()) {
+      if (pj.channel !== 'telegram') continue;
+      if (pj.status !== 'scheduled' && pj.status !== 'paused') continue;
+      const targetIso = pj.status === 'scheduled' ? (pj.scheduledStartAt || pj.resumeAt) : pj.resumeAt;
+      if (!targetIso) continue;
+      const dueMs = new Date(targetIso).getTime();
+      if (!Number.isFinite(dueMs) || dueMs > nowMs) continue;
+      if (!canChannelSend('telegram').allowed) continue;
+      const res = startOrResumeManagedJob(pj.campaignId);
+      if (res.ok) {
+        broadcastEvent('safeguards:auto_resumed', { campaignId: pj.campaignId, scheduledFor: targetIso });
+      }
+    }
+  }, 15000);
+}
+
+app.use(
+  '/api/v1',
+  createApiV1Router({
+    requireOperationsToken,
+    requireAdminOrSuperAdminToken,
+    broadcastEvent,
+    appendAuditLog: (entry) => {
+      const logEntry: StoredAuditLogEntry = {
+        id: `log_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        userId: 'api_v1',
+        userName: entry.actor,
+        action: entry.action,
+        resource: entry.entity,
+        details: entry.details,
+        timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+        ipAddress: String(entry.ip || '127.0.0.1').slice(0, 64),
+      };
+      crmStore.auditLogs = [logEntry, ...(crmStore.auditLogs || [])].slice(0, 500);
+      saveCrmStore();
+    },
+    getSendersSnapshot: () => ({
+      userbots: multiStore.userbots.map(sanitizeUserbotForClient),
+      apiPool: multiStore.apiPool.map(sanitizeApiSlotForClient),
+      omnichannel: omnichannelStore.connections.map((c) => ({
+        id: c.id,
+        platform: c.platform,
+        label: c.label,
+        status: c.status,
+        sentToday: c.sentToday,
+        sentTotal: c.sentTotal,
+        failedTotal: c.failedTotal,
+        lastError: c.lastError || null,
+      })),
+    }),
+    getWebhookSecuritySummary: () => ({
+      totalModules: moduleWebhooksRegistry.length,
+      hmacEnabledCount: moduleWebhooksRegistry.filter((m) => m.settings.verifyHmacSignature).length,
+    }),
+    startCampaignJobById: startOrResumeManagedJob,
+    pauseCampaignJobById: (campaignId, reason, resumeAt) => {
+      const job = activeJobs.get(campaignId);
+      if (job) {
+        job.abortFlag = true;
+        job.status = 'paused';
+        job.pausedReason = reason;
+        job.resumeAt = resumeAt || null;
+      }
+      const pj = patchPersistentJob(campaignId, {
+        status: 'paused',
+        pausedReason: reason || 'Paused by administrator',
+        resumeAt: resumeAt || null,
+        checkpoints: job ? (job.checkpoints as any) : undefined,
+      }, true);
+      if (!job && !pj) return { ok: false, error: 'Campaign not found.' };
+      broadcastEvent('campaign:paused_safeguard', { campaignId, reason, resumeAt, kind: 'manual' });
+      return { ok: true, status: 'paused' };
+    },
+    resumeCampaignJobById: startOrResumeManagedJob,
+    stopCampaignJobById: (campaignId, reason) => {
+      const job = activeJobs.get(campaignId);
+      if (job) {
+        job.abortFlag = true;
+        job.status = 'stopped';
+        job.pausedReason = reason;
+        job.resumeAt = null;
+      }
+      const pj = patchPersistentJob(campaignId, {
+        status: 'stopped',
+        pausedReason: reason || 'Stopped by administrator',
+        resumeAt: null,
+        scheduledStartAt: null,
+        checkpoints: job ? (job.checkpoints as any) : undefined,
+      }, true);
+      if (!job && !pj) return { ok: false, error: 'Campaign not found.' };
+      broadcastEvent('campaign:stopped', { campaignId, reason });
+      return { ok: true, status: 'stopped' };
+    },
+    haltAllActiveJobs,
+  })
+);
+
+// ==========================================
 // 1. Global Website-Wide Internal Proxy Pool & Routing Engine
 // ==========================================
 interface GlobalProxyNode {
@@ -29249,7 +29720,7 @@ function createDefaultWebhookEntry(seed: (typeof MODULE_WEBHOOK_SEED)[number]): 
     settings: {
       enabled: true,
       requireToken: true,
-      verifyHmacSignature: false,
+      verifyHmacSignature: true,
       autoRouteToInbox: Boolean(seed.autoRouteToInbox),
       autoCreateContact: true,
       autoRespondChallenge: true,
@@ -30671,15 +31142,18 @@ app.post('/api/webhooks/module/:slug', async (req: Request, res: Response) => {
     );
   const sigOk = (sigHdr ? verifyHmacSha256Signature(rawBody, entry.hmacSecret, sigHdr) : false) || appSecretMatch || viberSigMatch;
 
-  if (entry.settings.verifyHmacSignature && sigHdr && !sigOk) {
+  if (entry.settings.verifyHmacSignature && ((sigHdr && !sigOk) || (!sigHdr && !tokenOk))) {
     appendModuleWebhookLog(entry, {
       method: 'POST',
       statusCode: 401,
       verified: false,
       sourceIp: req.ip,
-      eventSummary: 'Invalid HMAC signature',
+      eventSummary: sigHdr ? 'Invalid HMAC signature' : 'Missing required HMAC signature',
     });
-    return res.status(401).json({ success: false, error: 'Invalid webhook HMAC signature.' });
+    return res.status(401).json({
+      success: false,
+      error: sigHdr ? 'Invalid webhook HMAC signature.' : 'Webhook HMAC signature required.',
+    });
   }
 
   if (entry.settings.requireToken && !tokenOk && !sigOk) {
@@ -31990,6 +32464,8 @@ export class ErrorOverlay extends HTMLElement {}
     }
     ensureTelethonInboxPollerRunning();
     scheduleMonitorDaemon();
+    hydratePersistentJobsIntoMemory();
+    startDeliveryScheduler();
 
     // Auto-reconnect any previously authenticated GramJS StringSessions without blocking boot
     void (async () => {

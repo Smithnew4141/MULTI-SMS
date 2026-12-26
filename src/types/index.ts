@@ -364,7 +364,7 @@ export interface UserbotSession {
   createdAt: string;
 }
 
-export type CampaignStatus = 'draft' | 'scheduled' | 'running' | 'completed' | 'paused' | 'failed';
+export type CampaignStatus = 'draft' | 'queued' | 'scheduled' | 'running' | 'completed' | 'paused' | 'stopped' | 'failed';
 export type CampaignSendingEngine = 'bot_api' | 'mtproto';
 
 export type FailureReason =
