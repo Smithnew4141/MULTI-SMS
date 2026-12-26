@@ -26,6 +26,25 @@ import {
   upsertPersistentJob,
 } from './deliveryControlService';
 import { isVaultKeyPersistent } from './vaultAndMonitorService';
+import QRCode from 'qrcode';
+import {
+  canBridgePoolSend,
+  computeRandomDelayMs,
+  getAllBridgePolicies,
+  getBridgePolicy,
+  getWhatsAppConsentRecord,
+  getWhatsAppConsentSettings,
+  getWhatsAppConsentSummary,
+  listWhatsAppConsentRecords,
+  markWhatsAppConsentRequested,
+  normalizeWaPhoneDigits,
+  pauseBridgePool,
+  recordBridgeSendFailure,
+  recordBridgeSendSuccess,
+  resumeBridgePool,
+  updateBridgePolicy,
+  updateWhatsAppConsentSettings,
+} from './bridgePolicyAndConsentService';
 
 export interface ApiV1RouterDeps {
   requireOperationsToken: (req: Request, res: Response, next: NextFunction) => void;
@@ -52,6 +71,19 @@ export interface ApiV1RouterDeps {
   resumeCampaignJobById: (campaignId: string) => { ok: boolean; status?: string; error?: string };
   stopCampaignJobById: (campaignId: string, reason?: string) => { ok: boolean; status?: string; error?: string };
   haltAllActiveJobs: (reason: string) => number;
+  getCrmContactsForConsent: () => Array<{
+    id: string;
+    name: string;
+    phoneNumber: string;
+    platform?: string;
+    optInStatus?: string;
+  }>;
+  sendWhatsAppConsentTemplate: (params: {
+    phoneNumber: string;
+    templateName: string;
+    languageCode: string;
+    bodyPreview: string;
+  }) => Promise<{ ok: boolean; simulated?: boolean; messageId?: string; error?: string }>;
 }
 
 function getActorName(req: Request): string {
@@ -462,6 +494,249 @@ export function createApiV1Router(deps: ApiV1RouterDeps) {
       pausedReason: job.pausedReason,
       consecutiveErrors: job.consecutiveErrors,
       logs: job.logs,
+    });
+  });
+
+  // ---------- Per-Platform Bridge / Pool Policy ----------
+
+  router.get('/bridge-pool', deps.requireOperationsToken, (_req: Request, res: Response) => {
+    res.json({ success: true, policies: getAllBridgePolicies() });
+  });
+
+  router.put('/bridge-pool/:channel', deps.requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+    const raw = String(req.params.channel || '').toLowerCase();
+    if (!(DELIVERY_CHANNELS as readonly string[]).includes(raw)) {
+      return res.status(400).json({ success: false, error: 'Unsupported platform channel.' });
+    }
+    const updated = updateBridgePolicy(raw as DeliveryChannel, req.body || {});
+    deps.broadcastEvent('bridge_pool:updated', updated);
+    deps.appendAuditLog({
+      actor: getActorName(req),
+      action: 'BRIDGE_POLICY_UPDATED',
+      entity: `channel:${raw}`,
+      details: `Delay ${updated.minDelaySec}-${updated.maxDelaySec}s, break ${updated.breakDurationSec}s after ${updated.breakAfterCount}, autoPause=${updated.autoPauseEnabled}/${updated.autoPauseOnErrors}, autoResume=${updated.autoResumeEnabled}, strictOptIn=${updated.requireExplicitOptIn}.`,
+      ip: req.ip,
+    });
+    res.json({ success: true, policy: updated });
+  });
+
+  router.post('/bridge-pool/:channel/pause', deps.requireOperationsToken, (req: Request, res: Response) => {
+    const raw = String(req.params.channel || '').toLowerCase();
+    if (!(DELIVERY_CHANNELS as readonly string[]).includes(raw)) {
+      return res.status(400).json({ success: false, error: 'Unsupported platform channel.' });
+    }
+    const reason = String(req.body?.reason || 'Manually paused from Bridge Pool').slice(0, 240);
+    const updated = pauseBridgePool(raw as DeliveryChannel, reason);
+    deps.broadcastEvent('bridge_pool:updated', updated);
+    res.json({ success: true, policy: updated });
+  });
+
+  router.post('/bridge-pool/:channel/resume', deps.requireOperationsToken, (req: Request, res: Response) => {
+    const raw = String(req.params.channel || '').toLowerCase();
+    if (!(DELIVERY_CHANNELS as readonly string[]).includes(raw)) {
+      return res.status(400).json({ success: false, error: 'Unsupported platform channel.' });
+    }
+    const updated = resumeBridgePool(raw as DeliveryChannel);
+    deps.broadcastEvent('bridge_pool:updated', updated);
+    res.json({ success: true, policy: updated });
+  });
+
+  // ---------- WhatsApp Consent ("Sending consent request != establishing an opt-in") ----------
+
+  router.get('/whatsapp/consent/state', deps.requireOperationsToken, (_req: Request, res: Response) => {
+    const contacts = deps.getCrmContactsForConsent()
+      .filter((c) => Boolean(c.phoneNumber && normalizeWaPhoneDigits(c.phoneNumber).length >= 7))
+      .map((c) => {
+        const rec = getWhatsAppConsentRecord(c.phoneNumber);
+        const derivedStatus =
+          c.optInStatus === 'opted_out' || c.optInStatus === 'dnc_suppressed'
+            ? 'opted_out'
+            : rec?.status || (c.optInStatus === 'explicit_opt_in' ? 'explicit_opt_in' : 'not_requested');
+        return {
+          id: c.id,
+          name: c.name,
+          phoneNumber: c.phoneNumber,
+          consentStatus: derivedStatus,
+          optInStatus: c.optInStatus,
+          consentRequestSentAt: rec?.consentRequestSentAt || null,
+          consentConfirmedAt: rec?.consentConfirmedAt || null,
+        };
+      });
+
+    res.json({
+      success: true,
+      settings: getWhatsAppConsentSettings(),
+      summary: getWhatsAppConsentSummary(),
+      records: listWhatsAppConsentRecords().slice(0, 300),
+      contacts: contacts.slice(0, 500),
+      policy: getBridgePolicy('whatsapp'),
+    });
+  });
+
+  router.put('/whatsapp/consent/settings', deps.requireAdminOrSuperAdminToken, (req: Request, res: Response) => {
+    const settings = updateWhatsAppConsentSettings(req.body || {});
+    deps.appendAuditLog({
+      actor: getActorName(req),
+      action: 'WA_CONSENT_SETTINGS_UPDATED',
+      entity: 'whatsapp:consent',
+      details: `Template=${settings.templateName} (${settings.languageCode}), expiry=${settings.expiryDays}d.`,
+      ip: req.ip,
+    });
+    res.json({ success: true, settings });
+  });
+
+  router.post('/whatsapp/consent/qr', deps.requireOperationsToken, async (req: Request, res: Response) => {
+    const settings = getWhatsAppConsentSettings();
+    const rawPhone = String(req.body?.businessPhoneNumber ?? settings.businessPhoneNumber ?? '').trim();
+    const digits = normalizeWaPhoneDigits(rawPhone);
+    if (digits.length < 7) {
+      return res.status(400).json({ success: false, error: 'Enter a valid WhatsApp Business phone number with country code.' });
+    }
+    const text = String(req.body?.prefilledOptInText ?? settings.prefilledOptInText ?? 'YES, subscribe me').trim().slice(0, 300);
+    const waLink = `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+    try {
+      const qrDataUrl = await QRCode.toDataURL(waLink, { width: 260, margin: 2 });
+      res.json({ success: true, waLink, qrDataUrl });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Failed to generate QR code.' });
+    }
+  });
+
+  router.post('/whatsapp/consent/send-bulk', deps.requireOperationsToken, async (req: Request, res: Response) => {
+    const ks = getKillSwitchState();
+    if (ks.enabled) {
+      return res.status(423).json({ success: false, error: `Global Kill Switch active: ${ks.reason || 'Halted'}` });
+    }
+    const qh = evaluateQuietHours();
+    if (qh.isQuiet) {
+      return res.status(423).json({
+        success: false,
+        resumeAt: qh.resumeAt,
+        error: `Quiet Hours active (${qh.timeZone}). Resume allowed at ${qh.resumeAt}.`,
+      });
+    }
+    const bp = canBridgePoolSend('whatsapp');
+    if (!bp.allowed) {
+      return res.status(423).json({
+        success: false,
+        resumeAt: bp.resumeAt,
+        error: bp.reason || 'WhatsApp Bridge Pool is paused.',
+      });
+    }
+
+    const contactIds = Array.isArray(req.body?.contactIds) ? req.body.contactIds.map(String) : [];
+    if (contactIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'Select at least one contact to send consent requests.' });
+    }
+
+    const settings = getWhatsAppConsentSettings();
+    const templateName = String(req.body?.templateName || settings.templateName || 'optin_consent_v1')
+      .replace(/[^a-zA-Z0-9_]/g, '_')
+      .slice(0, 120);
+    const languageCode = String(req.body?.languageCode || settings.languageCode || 'en_US')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 20);
+    const idSet = new Set<string>(contactIds);
+    const targets = deps.getCrmContactsForConsent().filter((c) => idSet.has(c.id));
+    if (targets.length === 0) {
+      return res.status(404).json({ success: false, error: 'No matching contacts found.' });
+    }
+
+    const batchLimit = Math.min(targets.length, 50);
+    const results: Array<{
+      contactId: string;
+      phoneNumber: string;
+      status: 'consent_requested' | 'skipped' | 'failed';
+      simulated?: boolean;
+      reason?: string;
+    }> = [];
+    let requestedCount = 0;
+    let skippedCount = 0;
+    let failedCount = 0;
+    let pausedForBreak = false;
+
+    for (let i = 0; i < batchLimit; i++) {
+      if (getKillSwitchState().enabled || !canBridgePoolSend('whatsapp').allowed) {
+        pausedForBreak = true;
+        break;
+      }
+      const c = targets[i];
+      const existing = getWhatsAppConsentRecord(c.phoneNumber);
+      // Strict no-re-spam & consent separation rules
+      if (c.optInStatus === 'opted_out' || c.optInStatus === 'dnc_suppressed' || existing?.status === 'opted_out') {
+        skippedCount += 1;
+        results.push({ contactId: c.id, phoneNumber: c.phoneNumber, status: 'skipped', reason: 'Opted out / suppressed' });
+        continue;
+      }
+      if (existing?.status === 'explicit_opt_in' || c.optInStatus === 'explicit_opt_in') {
+        skippedCount += 1;
+        results.push({ contactId: c.id, phoneNumber: c.phoneNumber, status: 'skipped', reason: 'Already explicitly opted in' });
+        continue;
+      }
+      if (existing?.status === 'consent_requested') {
+        skippedCount += 1;
+        results.push({ contactId: c.id, phoneNumber: c.phoneNumber, status: 'skipped', reason: 'Consent already requested (pending reply)' });
+        continue;
+      }
+
+      const sendOutcome = await deps.sendWhatsAppConsentTemplate({
+        phoneNumber: c.phoneNumber,
+        templateName,
+        languageCode,
+        bodyPreview: settings.templateBodyPreview,
+      });
+
+      if (!sendOutcome.ok) {
+        failedCount += 1;
+        recordBridgeSendFailure('whatsapp', sendOutcome.error || 'WhatsApp template send failed');
+        results.push({ contactId: c.id, phoneNumber: c.phoneNumber, status: 'failed', reason: sendOutcome.error });
+        continue;
+      }
+
+      // CRITICAL: Sending consent request ONLY records "consent_requested", NEVER "explicit_opt_in"
+      markWhatsAppConsentRequested({
+        phoneNumber: c.phoneNumber,
+        contactId: c.id,
+        name: c.name,
+        templateName,
+        messageId: sendOutcome.messageId,
+      });
+      const brk = recordBridgeSendSuccess('whatsapp');
+      requestedCount += 1;
+      results.push({
+        contactId: c.id,
+        phoneNumber: c.phoneNumber,
+        status: 'consent_requested',
+        simulated: sendOutcome.simulated,
+      });
+      if (brk.triggeredBreak) {
+        pausedForBreak = true;
+        break;
+      }
+      if (i < batchLimit - 1) {
+        const delayMs = Math.min(computeRandomDelayMs('whatsapp'), 15000);
+        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+
+    deps.broadcastEvent('whatsapp:consent_updated', getWhatsAppConsentSummary());
+    deps.appendAuditLog({
+      actor: getActorName(req),
+      action: 'WA_CONSENT_BULK_SENT',
+      entity: 'whatsapp:consent',
+      details: `Template=${templateName}: ${requestedCount} requested (pending), ${skippedCount} skipped, ${failedCount} failed${pausedForBreak ? ' (paused for break/safeguard)' : ''}.`,
+      ip: req.ip,
+    });
+
+    res.json({
+      success: true,
+      requestedCount,
+      skippedCount,
+      failedCount,
+      pausedForBreak,
+      note: 'Sending consent request does NOT establish opt-in. Contacts stay in consent_requested until they explicitly reply YES.',
+      results,
+      summary: getWhatsAppConsentSummary(),
     });
   });
 

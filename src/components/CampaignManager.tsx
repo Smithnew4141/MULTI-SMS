@@ -24,6 +24,7 @@ import {
   Sparkles,
   RefreshCw,
   Square,
+  Sliders,
 } from 'lucide-react';
 import {
   Campaign,
@@ -41,6 +42,7 @@ import { translations, SupportedLanguage } from '../translations';
 import { exportToExcel, exportToCSV } from '../services/telegramService';
 import { OmnichannelBroadcastPanel } from './OmnichannelBroadcastPanel';
 import { DeliveryControlsPanel } from './DeliveryControlsPanel';
+import { BridgePoolPolicyPanel } from './BridgePoolPolicyPanel';
 import { canDeleteCampaignBackups, canUseIntegrationPlatform } from '../utils/rbac';
 
 interface CampaignManagerProps {
@@ -133,7 +135,7 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
   const canUseTelegramCampaigns =
     currentUser.role !== 'editor' || canUseIntegrationPlatform(currentUser, 'telegram');
 
-  const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns' | 'safeguards'>('omnichannel');
+  const [broadcastSubTab, setBroadcastSubTab] = useState<'omnichannel' | 'telegram_campaigns' | 'safeguards' | 'bridge_pool'>('omnichannel');
   const [activeTab, setActiveTab] = useState<'all' | 'queued' | 'running' | 'paused' | 'stopped' | 'scheduled' | 'completed' | 'draft'>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCampaignForDetails, setSelectedCampaignForDetails] = useState<Campaign | null>(null);
@@ -760,11 +762,31 @@ export const CampaignManager: React.FC<CampaignManagerProps> = ({
           <ShieldCheck className="w-3.5 h-3.5" />
           <span>3. Safeguards &amp; Controls</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setBroadcastSubTab('bridge_pool')}
+          className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+            broadcastSubTab === 'bridge_pool'
+              ? 'bg-sky-600 text-white shadow-sm'
+              : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>4. Bridge &amp; Pool Policy</span>
+        </button>
       </div>
 
       {broadcastSubTab === 'safeguards' && (
         <DeliveryControlsPanel
           isAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
+        />
+      )}
+
+      {broadcastSubTab === 'bridge_pool' && (
+        <BridgePoolPolicyPanel
+          isAdmin={currentUser.role === 'super_admin' || currentUser.role === 'admin'}
+          authToken={authToken}
         />
       )}
 

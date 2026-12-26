@@ -64,6 +64,7 @@ import {
   lookupPublicIpGeo,
 } from './server/geoip';
 import {
+  addSuppressionEntry,
   appendJobLog,
   canChannelSend,
   evaluateQuietHours,
@@ -81,6 +82,16 @@ import {
   type DeliveryChannel,
   type PersistentQueueJob,
 } from './server/deliveryControlService';
+import {
+  canBridgePoolSend,
+  computeRandomDelayMs,
+  getBridgePolicy,
+  getWhatsAppConsentSummary,
+  isWhatsAppExplicitlyOptedIn,
+  processInboundWhatsAppConsentReply,
+  recordBridgeSendFailure,
+  recordBridgeSendSuccess,
+} from './server/bridgePolicyAndConsentService';
 import { createApiV1Router } from './server/apiV1Router';
 
 // Guard against GramJS background ping/socket timeout rejections crashing or flooding the server
@@ -19231,7 +19242,7 @@ function normalizeServerMediaDedupText(text?: string): string {
 function extractServerExternalNumericKey(extId?: string): string {
   const raw = String(extId || '').trim();
   if (!raw) return '';
-  const tgMatch = raw.match(/^(?:tg|tl|tgbot)_[^_]+_(\d+)$/);
+  const tgMatch = raw.match(/^(?:tg|tl|tgbot)_.+_(\d+)$/);
   if (tgMatch) return `tgnum:${tgMatch[1]}`;
   return raw;
 }
@@ -20106,7 +20117,7 @@ function recordIncomingCustomerMessage(params: {
       lastSeen: 'Just now',
       stage: 'lead',
       tags: [`${effectivePlatform.toUpperCase()} Live`],
-      optInStatus: params.isOptOut ? 'opted_out' : 'explicit_opt_in',
+      optInStatus: params.isOptOut ? 'opted_out' : effectivePlatform === 'whatsapp' ? 'implicit_opt_in' : 'explicit_opt_in',
       optInMethod: effectivePlatform === 'telegram' ? 'telegram_bot_start' : 'auto_assigned',
       optInDate: nowDate,
       optInSource: `${effectivePlatform.toUpperCase()} Live Chat`,
@@ -20179,6 +20190,46 @@ function recordIncomingCustomerMessage(params: {
       contact.optInStatus = 'opted_out';
       contact.optOutTimestamp = params.timestamp;
       contact.optOutReason = `Inbound STOP / Unsubscribe via ${effectivePlatform}`;
+    }
+  }
+
+  // Strict WhatsApp Consent: ONLY an affirmative inbound reply/button click establishes explicit_opt_in.
+  if (effectivePlatform === 'whatsapp' && !isOutgoing) {
+    const waPhone = contact.phoneNumber || params.senderPhone || '';
+    const waDigits = waPhone.replace(/\D/g, '');
+    if (waDigits.length >= 7) {
+      const consentMatch = processInboundWhatsAppConsentReply({
+        phoneNumber: waPhone,
+        text: params.text,
+        externalMessageId: params.externalMessageId,
+        contactId: contact.id,
+        name: contact.name,
+      });
+      if (consentMatch.matched === 'opt_in') {
+        contact.optInStatus = 'explicit_opt_in';
+        contact.optInDate = nowDate;
+        contact.optInSource = 'WhatsApp Explicit Reply';
+        contact.optOutTimestamp = undefined;
+        contact.optOutReason = undefined;
+        broadcastEvent('whatsapp:consent_updated', getWhatsAppConsentSummary());
+      } else if (consentMatch.matched === 'opt_out') {
+        contact.optInStatus = 'opted_out';
+        contact.optOutTimestamp = params.timestamp;
+        contact.optOutReason = 'WhatsApp reply opt-out';
+        try {
+          addSuppressionEntry({
+            value: waPhone,
+            type: 'phone',
+            channel: 'whatsapp',
+            reason: 'WhatsApp reply opt-out',
+            source: 'webhook',
+            createdBy: 'system',
+          });
+        } catch {
+          // Ignore duplicate suppression errors
+        }
+        broadcastEvent('whatsapp:consent_updated', getWhatsAppConsentSummary());
+      }
     }
   }
 
@@ -23680,6 +23731,43 @@ app.post('/api/omnichannel/inbound', (req: Request, res: Response) => {
     }
   }
 
+  if (effectivePlatform === 'whatsapp') {
+    const waPhone = contact.phoneNumber || (senderPhone ? String(senderPhone) : '');
+    if (waPhone.replace(/\D/g, '').length >= 7) {
+      const consentMatch = processInboundWhatsAppConsentReply({
+        phoneNumber: waPhone,
+        text: cleanText,
+        contactId: contact.id,
+        name: contact.name,
+      });
+      if (consentMatch.matched === 'opt_in') {
+        contact.optInStatus = 'explicit_opt_in';
+        contact.optInDate = nowIso.slice(0, 10);
+        contact.optInSource = 'WhatsApp Explicit Reply';
+        contact.optOutTimestamp = undefined;
+        contact.optOutReason = undefined;
+        broadcastEvent('whatsapp:consent_updated', getWhatsAppConsentSummary());
+      } else if (consentMatch.matched === 'opt_out') {
+        contact.optInStatus = 'opted_out';
+        contact.optOutTimestamp = nowIso;
+        contact.optOutReason = 'WhatsApp reply opt-out';
+        try {
+          addSuppressionEntry({
+            value: waPhone,
+            type: 'phone',
+            channel: 'whatsapp',
+            reason: 'WhatsApp reply opt-out',
+            source: 'webhook',
+            createdBy: 'system',
+          });
+        } catch {
+          // Ignore duplicate suppression errors
+        }
+        broadcastEvent('whatsapp:consent_updated', getWhatsAppConsentSummary());
+      }
+    }
+  }
+
   const msg: CrmChatMessage = {
     id: `m_in_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
     contactId: contact.id,
@@ -23785,6 +23873,15 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
       error: cbCheck.reason || `${cleanPlatform.toUpperCase()} circuit breaker is open.`,
     });
   }
+  const bridgeCheck = canBridgePoolSend(normalizeChannel(cleanPlatform));
+  if (!bridgeCheck.allowed) {
+    return res.status(423).json({
+      success: false,
+      resumeAt: bridgeCheck.resumeAt || null,
+      status: bridgeCheck.status,
+      error: bridgeCheck.reason || `${cleanPlatform.toUpperCase()} Bridge Pool is paused (${bridgeCheck.status}).`,
+    });
+  }
 
   const requestedConnIds = Array.isArray(connectionIds) ? new Set<string>(connectionIds.map(String)) : null;
   const activeConns = omnichannelStore.connections.filter(
@@ -23827,43 +23924,92 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
   let failedCount = 0;
   const results: NonNullable<StoredOmnichannelDispatch['results']> = [];
 
-  const BATCH_SIZE = 4;
+  const dispatchChannel = normalizeChannel(cleanPlatform);
+  const waPolicy = cleanPlatform === 'whatsapp' ? getBridgePolicy('whatsapp') : null;
+  const requireWaExplicitOptIn = Boolean(waPolicy?.requireExplicitOptIn);
+
   const preparedOutcomes: Array<{
     i: number;
     contact: CrmContact;
     conn?: StoredOmnichannelConnection;
     renderedText?: string;
     blocked?: boolean;
+    blockReason?: string;
     outcome?: { ok: boolean; simulated?: boolean; warning?: string; error?: string };
   }> = [];
 
-  for (let start = 0; start < targetContacts.length; start += BATCH_SIZE) {
-    const slice = targetContacts.slice(start, start + BATCH_SIZE);
-    const settled = await Promise.all(
-      slice.map(async (contact, offset) => {
-        const i = start + offset;
-        const ch = normalizeChannel(cleanPlatform);
-        const suppressedMatch = isRecipientSuppressed(
-          {
-            contactId: contact.id,
-            phoneNumber: contact.phoneNumber,
-            email: contact.email,
-            telegramUsername: contact.telegramUsername,
-            telegramUid: contact.telegramUid,
-          },
-          ch
-        );
-        if (contact.optInStatus === 'opted_out' || contact.optInStatus === 'dnc_suppressed' || suppressedMatch) {
-          return { i, contact, blocked: true };
-        }
-        const conn = activeConns[i % activeConns.length];
-        const rotatedTpl = resolveRotatedTemplate(normalizedVariants, safeTemplate, i);
-        const renderedText = renderOmnichannelText(rotatedTpl, contact);
-        const outcome = await dispatchOmnichannelMessage(conn, contact, renderedText);
-        return { i, contact, conn, renderedText, outcome };
-      })
+  for (let i = 0; i < targetContacts.length; i++) {
+    const contact = targetContacts[i];
+    if (getKillSwitchState().enabled) {
+      preparedOutcomes.push({
+        i,
+        contact,
+        blocked: true,
+        blockReason: 'Global Kill Switch activated mid-dispatch',
+      });
+      continue;
+    }
+    const poolState = canBridgePoolSend(dispatchChannel);
+    if (!poolState.allowed) {
+      preparedOutcomes.push({
+        i,
+        contact,
+        blocked: true,
+        blockReason: poolState.reason || `${cleanPlatform.toUpperCase()} Bridge Pool paused (${poolState.status})`,
+      });
+      continue;
+    }
+    const suppressedMatch = isRecipientSuppressed(
+      {
+        contactId: contact.id,
+        phoneNumber: contact.phoneNumber,
+        email: contact.email,
+        telegramUsername: contact.telegramUsername,
+        telegramUid: contact.telegramUid,
+      },
+      dispatchChannel
     );
-    preparedOutcomes.push(...settled);
+    if (contact.optInStatus === 'opted_out' || contact.optInStatus === 'dnc_suppressed' || suppressedMatch) {
+      preparedOutcomes.push({ i, contact, blocked: true, blockReason: 'Contact opted out (compliance blocked)' });
+      continue;
+    }
+    if (
+      requireWaExplicitOptIn &&
+      !isWhatsAppExplicitlyOptedIn(contact.phoneNumber) &&
+      contact.optInStatus !== 'explicit_opt_in'
+    ) {
+      preparedOutcomes.push({
+        i,
+        contact,
+        blocked: true,
+        blockReason: 'WhatsApp explicit opt-in required (sending consent request ≠ opt-in)',
+      });
+      continue;
+    }
+    const conn = activeConns[i % activeConns.length];
+    const rotatedTpl = resolveRotatedTemplate(normalizedVariants, safeTemplate, i);
+    const renderedText = renderOmnichannelText(rotatedTpl, contact);
+    const outcome = await dispatchOmnichannelMessage(conn, contact, renderedText);
+    preparedOutcomes.push({ i, contact, conn, renderedText, outcome });
+
+    if (outcome.ok && !outcome.simulated) {
+      const brk = recordBridgeSendSuccess(dispatchChannel);
+      if (brk.triggeredBreak) {
+        broadcastEvent('bridge_pool:updated', brk.policy);
+      }
+    } else if (!outcome.ok) {
+      const nextPolicy = recordBridgeSendFailure(dispatchChannel, outcome.error || `${cleanPlatform.toUpperCase()} dispatch error`);
+      if (nextPolicy.status !== 'active') {
+        broadcastEvent('bridge_pool:updated', nextPolicy);
+      }
+    }
+
+    if (i < targetContacts.length - 1 && !outcome.simulated) {
+      const delayMs = Math.min(computeRandomDelayMs(dispatchChannel), 15000);
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
   }
 
   for (const item of preparedOutcomes) {
@@ -23875,7 +24021,7 @@ app.post('/api/omnichannel/dispatch', requireOperationsToken, async (req: Reques
         name: contact.name,
         phoneNumber: contact.phoneNumber,
         status: 'failed',
-        error: 'Contact opted out (compliance blocked)',
+        error: item.blockReason || 'Contact opted out (compliance blocked)',
       });
       continue;
     }
@@ -28908,6 +29054,69 @@ app.use(
       return { ok: true, status: 'stopped' };
     },
     haltAllActiveJobs,
+    getCrmContactsForConsent: () =>
+      crmStore.contacts.map((c) => ({
+        id: c.id,
+        name: c.name,
+        phoneNumber: c.phoneNumber,
+        platform: c.platform,
+        optInStatus: c.optInStatus,
+      })),
+    sendWhatsAppConsentTemplate: async ({ phoneNumber, templateName, languageCode }) => {
+      const digitsTo = String(phoneNumber || '').replace(/\D/g, '');
+      if (digitsTo.length < 7) {
+        return { ok: false, error: 'Invalid recipient phone number.' };
+      }
+      const waConn = omnichannelStore.connections.find(
+        (c) =>
+          c.platform === 'whatsapp' &&
+          c.status === 'active' &&
+          Boolean(String(c.credentials?.phoneNumberId || '').trim()) &&
+          Boolean(String(c.credentials?.accessToken || '').trim())
+      );
+      if (!waConn) {
+        return {
+          ok: true,
+          simulated: true,
+          messageId: `wa_sim_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+        };
+      }
+      const phoneNumberId = String(waConn.credentials.phoneNumberId).trim();
+      const accessToken = String(waConn.credentials.accessToken).trim();
+      try {
+        const r = await fetch(
+          `https://graph.facebook.com/v19.0/${encodeURIComponent(phoneNumberId)}/messages`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              to: digitsTo,
+              type: 'template',
+              template: {
+                name: templateName,
+                language: { code: languageCode },
+              },
+            }),
+            signal: AbortSignal.timeout(15000),
+          }
+        );
+        const data: any = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          return {
+            ok: false,
+            error: data?.error?.message || `WhatsApp Cloud API HTTP ${r.status}`,
+          };
+        }
+        const messageId = Array.isArray(data?.messages) ? data.messages[0]?.id : undefined;
+        return { ok: true, simulated: false, messageId };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'WhatsApp Cloud API request failed.' };
+      }
+    },
   })
 );
 

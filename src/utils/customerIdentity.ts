@@ -197,7 +197,7 @@ export function normalizeMediaPlaceholderText(text?: string): string {
 export function extractExternalNumericMsgKey(extId?: string): string {
   const raw = String(extId || '').trim();
   if (!raw) return '';
-  const tgMatch = raw.match(/^(?:tg|tl|tgbot)_[^_]+_(\d+)$/);
+  const tgMatch = raw.match(/^(?:tg|tl|tgbot)_.+_(\d+)$/);
   if (tgMatch) return `tgnum:${tgMatch[1]}`;
   return raw;
 }

@@ -63,6 +63,7 @@ import { ProxyPoolPanel } from './ProxyPoolPanel';
 import { ModuleWebhooksPanel, InlineModuleWebhookCard } from './ModuleWebhooksPanel';
 import { AutomationAndVaultPanel } from './AutomationAndVaultPanel';
 import { SmsGatewayDirectory } from './SmsGatewayDirectory';
+import { WhatsAppConsentPanel } from './WhatsAppConsentPanel';
 import {
   PLATFORM_INTEGRATION_LINKS,
   PLATFORM_ORDER_10,
@@ -3771,6 +3772,14 @@ export const IntegrationsView: React.FC<IntegrationsViewProps> = ({
                   text: `Selected ${gw.name} (${gw.tierLabel}). Enter your credentials below and save to connect.`,
                 });
               }}
+            />
+          )}
+
+          {/* WhatsApp Strict Consent Manager ("Sending consent request != establishing an opt-in") */}
+          {activePlatformDef.id === 'whatsapp' && (
+            <WhatsAppConsentPanel
+              isAdmin={canManageRules}
+              authToken={authToken}
             />
           )}
 
